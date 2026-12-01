@@ -2230,6 +2230,13 @@ function updateTransforms(dt) {
     un.uBack.value = app.mode === "tree" ? 0 : 1;
   }
 
+  // 性能优化：散开时（progress 过半）针叶/薄雾已淡出到不可见，提前隐藏省掉约 45 万顶点渲染
+  // 针叶在 uBack 下 vAlpha × 0.08（散开时只剩 8% 亮度），薄雾是树的内部雾，散开时视觉贡献≈0
+  // 阈值 0.45：散开动画 45% 时两系统已基本看不见，立即隐藏避免过渡期白跑 44 万顶点
+  const treeHidden = progress > 0.45;
+  if (needleSystem && needleSystem.visible !== !treeHidden) needleSystem.visible = !treeHidden;
+  if (hazeSystem && hazeSystem.visible !== !treeHidden) hazeSystem.visible = !treeHidden;
+
   const bloomOn = app.growth;
   const starFade = Math.max(0, Math.min(1, (bloomOn - 0.9) / 0.1)) * Math.max(0, 1 - progress * 1.7) * (1 - 0.8 * app.focusAmount);
   if (starMesh) {
