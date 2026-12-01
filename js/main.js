@@ -18,7 +18,7 @@ const DEMO = QUERY.get("demo") === "1";
 const DEBUG_START = QUERY.get("debug") === "1";
 
 const QUALITY_TIERS = {
-  high: { dust: 70000, garland: 14000, glints: 1400, snow: 1400, bokeh: 48, stars: 1500, ripple: 7, dpr: 2, bloom: 1.0 },
+  high: { dust: 52000, garland: 10000, glints: 1200, snow: 1200, bokeh: 40, stars: 1500, ripple: 7, dpr: 2, bloom: 1.0 },
   medium: { dust: 45000, garland: 9000, glints: 800, snow: 900, bokeh: 30, stars: 1100, ripple: 5, dpr: 1.6, bloom: 0.85 },
   low: { dust: 24000, garland: 5500, glints: 500, snow: 560, bokeh: 18, stars: 700, ripple: 4, dpr: 1.3, bloom: 0.75 }
 };
@@ -1004,8 +1004,10 @@ function buildNeedles() {
         vec3 base = mix(uDeep, uMid, 0.25 + aTone * 0.6) * 0.6;
         vec3 tip = mix(uMid, uTip, aTone * 0.7) * (0.6 + 0.45 * aTone);
         vCol = mix(base, tip, aBright) * shimmer;
-        // 散开时（uBack>0）针叶淡出，由碎钻/光带撑起星云形态（参考 GestureChristmasTree 的 needleOpacity 处理）
-        vAlpha = vis * uOpacity * 0.12 * (1.0 - uBack * 0.92);
+        // 散开时（uBack>0）针叶快速淡出（二次曲线），由碎钻/光带撑起星云形态
+        // 二次方让针叶在 progress 早期就淡到很低，配合隐藏阈值提前省掉 44 万顶点
+        float fade = 1.0 - uBack;
+        vAlpha = vis * uOpacity * 0.12 * (fade * fade * 0.92 + 0.08);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
     `,
@@ -2209,7 +2211,9 @@ function updateTransforms(dt) {
     uniforms.uGrowth.value = app.growth;
     uniforms.uOpacity.value = opacity * spread;
     uniforms.uPixelRatio.value = ratio;
-    uniforms.uBack.value = app.mode === "tree" ? 0 : 1;
+    // uBack 用连续 progress 而非 mode，让散开/回收的缓动与针叶淡出淡入平滑过渡
+    // （原 mode 二值切换导致回收时针叶瞬间全亮、44万顶点全亮飞行，又卡又亮）
+    uniforms.uBack.value = progress;
     if (uniforms.uCamXZ) uniforms.uCamXZ.value.copy(camDir);
   };
 
@@ -2227,7 +2231,7 @@ function updateTransforms(dt) {
     un.uProgress.value = progress;
     un.uGrowth.value = app.growth;
     un.uOpacity.value = focusDim * spread;
-    un.uBack.value = app.mode === "tree" ? 0 : 1;
+    un.uBack.value = progress;
   }
 
   // 性能优化：散开时（progress 过半）针叶/薄雾已淡出到不可见，提前隐藏省掉约 45 万顶点渲染
@@ -2282,6 +2286,13 @@ function updateTransforms(dt) {
   }
 
   focusLight.intensity = app.focusAmount * 1.6;
+
+  // 性能/过曝优化：散开↔回收过渡期间（progress 处于中间）临时压 bloom 强度，
+  // 避免粒子收拢/散开瞬间密度骤增导致过曝。两端稳定态（树/星云）恢复完整 bloom。
+  if (bloomPass) {
+    const transition = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI); // 0 两端 → 1 中间
+    bloomPass.strength = 0.42 * (1 - 0.45 * transition);
+  }
 }
 
 function updateSnow(dt) {
