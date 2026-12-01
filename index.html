@@ -15,10 +15,10 @@
 
 <style>
   :root {
-    --gold: #f4d089;
-    --gold-soft: rgba(244, 208, 137, 0.6);
-    --ink: #f7f1e3;
-    --bg: #05070d;
+    --gold: #dceaff;
+    --gold-soft: rgba(190, 216, 246, 0.5);
+    --ink: #eaf3ff;
+    --bg: #000000;
     --safe-b: env(safe-area-inset-bottom, 0px);
     --safe-t: env(safe-area-inset-top, 0px);
   }
@@ -32,6 +32,10 @@
   #stage { position: fixed; inset: 0; cursor: grab; }
   #stage:active { cursor: grabbing; }
   #stage canvas { display: block; }
+  .top-shade {
+    position: fixed; inset: 0; pointer-events: none; z-index: 3;
+    background: linear-gradient(180deg, rgba(3,2,6,0.62) 0%, rgba(3,2,6,0.28) 16%, rgba(3,2,6,0) 30%);
+  }
   .vignette {
     position: fixed; inset: 0; pointer-events: none; z-index: 2;
     background:
@@ -44,10 +48,39 @@
     pointer-events: none; text-align: center;
   }
   .topbar h1 {
-    margin: 0; font-weight: 400; font-size: clamp(17px, 4.4vw, 30px);
-    letter-spacing: 0.3em; text-indent: 0.3em; color: var(--gold);
-    text-shadow: 0 0 18px rgba(244,208,137,0.55), 0 0 60px rgba(244,208,137,0.25);
-    white-space: nowrap;
+    margin: 0; font-weight: 300; font-size: clamp(10px, 2.6vw, 13px);
+    letter-spacing: 0.52em; text-indent: 0.52em; color: rgba(214,234,255,0.62);
+    text-shadow: 0 0 22px rgba(150,200,240,0.4);
+    white-space: nowrap; text-transform: uppercase;
+  }
+  .verse {
+    position: fixed; left: 50%; bottom: calc(64px + var(--safe-b)); z-index: 4;
+    margin: 0; transform: translateX(-50%);
+    font-family: Georgia, "Times New Roman", "Songti SC", serif;
+    font-style: italic; font-weight: 400;
+    font-size: clamp(21px, 5.6vw, 34px);
+    letter-spacing: 0.02em; white-space: nowrap;
+    color: #f4f9ff;
+    text-shadow: 0 0 26px rgba(168,210,246,0.6), 0 0 70px rgba(120,170,215,0.32);
+    pointer-events: none;
+    opacity: 0; transition: opacity 1.6s ease;
+  }
+  .verse.on { opacity: 1; }
+  body.focus-mode .verse, body.galaxy-mode .verse { opacity: 0; }
+  .code-layer {
+    position: fixed; left: 22px; top: 12vh; z-index: 3; margin: 0;
+    width: 300px; pointer-events: none;
+    font-family: "SFMono-Regular", ui-monospace, Consolas, "Courier New", monospace;
+    font-size: 10.5px; line-height: 1.62; white-space: pre;
+    color: rgba(150, 202, 232, 0.30);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 72%, transparent 100%);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 14%, #000 72%, transparent 100%);
+    opacity: 0; transition: opacity 2.4s ease;
+  }
+  .code-layer.on { opacity: 1; }
+  body.focus-mode .code-layer, body.galaxy-mode .code-layer { opacity: 0; }
+  @media (max-width: 720px) {
+    .code-layer { display: none; }
   }
   .add-btn {
     margin-top: 12px; pointer-events: auto; cursor: pointer;
@@ -56,7 +89,7 @@
     font-family: inherit; font-size: 10px; letter-spacing: 0.26em;
     text-transform: uppercase; transition: background 0.3s, box-shadow 0.3s, border-color 0.3s;
   }
-  .add-btn:hover { background: rgba(244,208,137,0.14); box-shadow: 0 0 24px rgba(244,208,137,0.25); border-color: var(--gold); }
+  .add-btn:hover { background: rgba(206,228,255,0.12); box-shadow: 0 0 24px rgba(244,208,137,0.25); border-color: var(--gold); }
   .add-btn { text-decoration: none; display: inline-block; }
   .subtitle {
     margin: 10px 0 0; font-size: 12px; letter-spacing: 0.22em;
@@ -86,10 +119,10 @@
     opacity: 0; visibility: hidden; pointer-events: none;
   }
   .hint {
-    position: fixed; left: 50%; bottom: calc(74px + var(--safe-b)); z-index: 4;
+    position: fixed; left: 50%; bottom: calc(56px + var(--safe-b)); z-index: 4;
     margin: 0; transform: translateX(-50%);
     font-size: 10px; letter-spacing: 0.14em; white-space: nowrap;
-    color: rgba(247,241,227,0.42); text-shadow: 0 1px 8px rgba(0,0,0,0.8);
+    color: rgba(247,241,227,0.56); text-shadow: 0 1px 10px rgba(0,0,0,0.95), 0 0 24px rgba(0,0,0,0.7);
     transition: opacity 0.4s;
   }
   .debug {
@@ -174,7 +207,7 @@
   .lock-card input:focus { border-color: var(--gold-soft); }
   .lock-card button {
     margin-top: 12px; width: 100%; padding: 12px; border-radius: 10px; cursor: pointer;
-    border: 1px solid var(--gold-soft); background: rgba(244,208,137,0.14);
+    border: 1px solid var(--gold-soft); background: rgba(206,228,255,0.12);
     color: var(--gold); font-family: inherit; font-size: 13px; letter-spacing: 0.14em;
   }
   #lockError {
@@ -202,7 +235,9 @@
   }
   .pill:hover { border-color: var(--gold-soft); }
   @media (max-width: 520px) {
-    .topbar h1 { letter-spacing: 0.2em; text-indent: 0.2em; }
+    .topbar h1 { letter-spacing: 0.34em; text-indent: 0.34em; }
+    .verse { bottom: calc(58px + var(--safe-b)); }
+    .hint { bottom: calc(48px + var(--safe-b)); }
     .hint { font-size: 9px; padding: 0 18px; }
     .dock { left: 12px; bottom: calc(14px + var(--safe-b)); }
     .actions { right: 12px; bottom: calc(14px + var(--safe-b)); }
@@ -214,6 +249,8 @@
 <body>
 <div id="stage"></div>
 <div class="vignette"></div>
+<div class="top-shade"></div>
+<pre id="codeLayer" class="code-layer"></pre>
 <div id="debug" class="debug hidden"></div>
 
 <header class="topbar">
@@ -222,6 +259,7 @@
   <p id="messageLine" class="message-line"></p>
   <p id="signature" class="signature"></p>
   <p id="hint" class="hint">张开手掌散开 · 握拳收回</p>
+  <p id="verse" class="verse">Merry Christmas</p>
 </header>
 
 <div class="dock">
