@@ -220,7 +220,9 @@ const POINT_VERT = `
 
   void main() {
     vKind = aKind;
-    float t = clamp((uProgress - aDelay * 0.26) / 0.74, 0.0, 1.0);
+    // 错峰扩散：每个粒子在 delay 之后的 0.3 进度内完成散开。
+    // delay 范围 0.15~0.7（按高度），progress 0.15 前树保持完整，之后从下往上分批散开
+    float t = clamp((uProgress - aDelay) / 0.3, 0.0, 1.0);
     float q = 1.0 - pow(1.0 - t, 5.0);
     float p1 = t - 1.0;
     float bk = 1.0 + 2.05 * p1 * p1 * p1 + 1.05 * p1 * p1;
@@ -692,6 +694,7 @@ let meteorTail = null;
 let meteorTailPositions = null;
 let introTime = 0;
 let introDone = false;
+let progressLock = false;   // 调试：锁定 progress 便于观察散开/回收中途帧
 
 function buildIntroMeteor() {
   const goldGlow = makeGoldGlowTexture();
@@ -991,12 +994,11 @@ function buildNeedles() {
       varying vec3 vCol;
       varying float vAlpha;
       void main() {
-        float t = clamp((uProgress - aBright * 0.0) / 1.0, 0.0, 1.0);
-        float q = 1.0 - pow(1.0 - t, 5.0);
-        float p1 = t - 1.0;
-        float bk = 1.0 + 2.05 * p1 * p1 * p1 + 1.05 * p1 * p1;
-        float e = mix(q, bk, uBack);
-        vec3 pos = mix(aTree, aGalaxy, e);
+        // 针叶按高度错峰淡出：树底(aU≈0)先、树顶(aU≈1)后，与 dust 的扩散波一致。
+        // 基础延迟 0.15，progress 早期针叶保持完整。
+        // 针叶散开时只淡出、不飞散（星云形态由 dust 撑起），避免 44 万顶点飞向随机位置形成杂乱光团
+        float t = clamp((uProgress - (0.15 + aU * 0.55)) / 0.3, 0.0, 1.0);
+        vec3 pos = aTree;
         float g = uGrowth;
         float vis = 1.0 - smoothstep(g - 0.035, g, aU);
         float shimmer = 0.9 + 0.1 * sin(uTime * (0.7 + aBright * 1.5) + aU * 60.0);
@@ -1004,9 +1006,8 @@ function buildNeedles() {
         vec3 base = mix(uDeep, uMid, 0.25 + aTone * 0.6) * 0.6;
         vec3 tip = mix(uMid, uTip, aTone * 0.7) * (0.6 + 0.45 * aTone);
         vCol = mix(base, tip, aBright) * shimmer;
-        // 散开时（uBack>0）针叶快速淡出（二次曲线），由碎钻/光带撑起星云形态
-        // 二次方让针叶在 progress 早期就淡到很低，配合隐藏阈值提前省掉 44 万顶点
-        float fade = 1.0 - uBack;
+        // 按高度错峰淡出（二次方让针叶更快消失），树底先淡、树顶后淡
+        float fade = 1.0 - t;
         vAlpha = vis * uOpacity * 0.12 * (fade * fade * 0.92 + 0.08);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
@@ -1062,7 +1063,9 @@ function buildDust() {
     colors[i3] = color.r; colors[i3 + 1] = color.g; colors[i3 + 2] = color.b;
 
     phases[i] = rand();
-    delays[i] = rand();
+    // delay 按高度错峰 + 基础延迟：树底(u≈0) delay≈0.15 先散，树顶(u≈1) delay≈0.7 后散，
+    // 形成"从下往上"扩散波；所有粒子都有基础延迟，progress 早期树保持完整
+    delays[i] = Math.min(0.98, 0.15 + u * 0.55 + rand() * 0.12);
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -1125,7 +1128,7 @@ function buildBulbs() {
       const c = pick < FOLIAGE_STYLE.bulbCoolShare ? cool : pick < FOLIAGE_STYLE.bulbCoolShare + 0.3 ? white : warm;
       colors[i3] = c.r; colors[i3 + 1] = c.g; colors[i3 + 2] = c.b;
       phases[idx] = rand();
-      delays[idx] = rand();
+      delays[idx] = Math.min(0.98, 0.15 + h * 0.55 + rand() * 0.1);
       kinds[idx] = 1;   // 星芒
       idx++;
     }
@@ -1182,7 +1185,7 @@ function buildGarland() {
     colors[i3] = color.r; colors[i3 + 1] = color.g; colors[i3 + 2] = color.b;
 
     phases[i] = Math.random();
-    delays[i] = Math.random();
+    delays[i] = Math.min(0.98, 0.15 + u + Math.random() * 0.1);
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -1237,7 +1240,7 @@ function buildGlints() {
     color.setRGB(0.9, 0.97, 1.0);
     colors[i3] = color.r; colors[i3 + 1] = color.g; colors[i3 + 2] = color.b;
     phases[i] = Math.random();
-    delays[i] = Math.random();
+    delays[i] = Math.min(0.98, 0.15 + uAttr[i] * 0.55 + Math.random() * 0.1);
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -1292,7 +1295,9 @@ function buildHaze() {
     brights[i] = 0.005 + rand() * 0.011;
     colors[i3] = 0.5; colors[i3 + 1] = 0.62; colors[i3 + 2] = 0.9;
     phases[i] = rand();
-    delays[i] = rand();
+    // delay 按高度错峰 + 基础延迟：树底先散、树顶后散，形成"从下往上"扩散波，
+    // 所有粒子都有基础延迟，progress 早期树保持完整
+    delays[i] = Math.min(0.98, 0.15 + h * 0.55 + rand() * 0.12);
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -2029,7 +2034,6 @@ function applyQueryState() {
   }
   if (QUERY.get("growth")) app.growth = Number(QUERY.get("growth"));
   if (QUERY.get("nobloom") === "1" && bloomPass) bloomPass.enabled = false;
-  if (!requested) return;
   if (requested === "galaxy" || requested === "focus") {
     if (requested === "galaxy") updateHint();
     if (requested === "focus") updateHint();
@@ -2051,6 +2055,18 @@ function applyQueryState() {
     document.body.classList.remove("focus-mode");
     app.progress = 0;
     app.target = 0;
+  }
+  // 调试用：直接指定散开/回收进度（0=树，1=星云），便于观察错峰过渡。
+  // 放在最后，覆盖 state 的默认 progress；锁定后 loop 不再自动更新 progress。
+  if (QUERY.get("progress") !== null) {
+    app.progress = Math.min(1, Math.max(0, Number(QUERY.get("progress"))));
+    app.mode = app.progress > 0.5 ? "galaxy" : "tree";
+    document.body.classList.toggle("galaxy-mode", app.mode === "galaxy");
+    app.growth = 1;   // 直接显示完整树，避免 growth=0 导致只显示底部
+    progressLock = true;
+    introDone = true;
+    if (meteorGroup) meteorGroup.visible = false;
+    if (meteorTail) meteorTail.visible = false;
   }
 }
 
@@ -2211,9 +2227,8 @@ function updateTransforms(dt) {
     uniforms.uGrowth.value = app.growth;
     uniforms.uOpacity.value = opacity * spread;
     uniforms.uPixelRatio.value = ratio;
-    // uBack 用连续 progress 而非 mode，让散开/回收的缓动与针叶淡出淡入平滑过渡
-    // （原 mode 二值切换导致回收时针叶瞬间全亮、44万顶点全亮飞行，又卡又亮）
-    uniforms.uBack.value = progress;
+    // uBack 二值选择缓动方向：散开(galaxy)用回弹曲线，收拢(tree)用单调曲线
+    uniforms.uBack.value = app.mode === "tree" ? 0 : 1;
     if (uniforms.uCamXZ) uniforms.uCamXZ.value.copy(camDir);
   };
 
@@ -2231,7 +2246,7 @@ function updateTransforms(dt) {
     un.uProgress.value = progress;
     un.uGrowth.value = app.growth;
     un.uOpacity.value = focusDim * spread;
-    un.uBack.value = progress;
+    un.uBack.value = app.mode === "tree" ? 0 : 1;
   }
 
   // 性能优化：散开时（progress 过半）针叶/薄雾已淡出到不可见，提前隐藏省掉约 45 万顶点渲染
@@ -2407,10 +2422,12 @@ function loop(now) {
   loop.last = now;
   app.time += dt;
 
-  if (app.mode === "tree") {
-    app.progress = Math.max(0, app.progress - dt / 1.05);
-  } else {
-    app.progress = Math.min(1, app.progress + dt / 2.2);
+  if (!progressLock) {
+    if (app.mode === "tree") {
+      app.progress = Math.max(0, app.progress - dt / 1.05);
+    } else {
+      app.progress = Math.min(1, app.progress + dt / 2.2);
+    }
   }
 
   // 开场动画驱动树点亮（生长），结束后 app.growth 保持 1
@@ -2906,4 +2923,4 @@ await loadGift();
 try { buildAll(); } catch (error) { const loader = document.getElementById('loader'); loader.querySelector('p').textContent = '浏览器不支持 WebGL，换一个浏览器试试'; console.error(error); }
 updateHint();
 setDebug("—");
-if (DEMO && !QUERY.get("state")) startDemo();
+if (DEMO && !QUERY.get("state") && QUERY.get("progress") === null) startDemo();
