@@ -37,7 +37,7 @@ const LOW_POWER = QUALITY !== "high";
 
 // ---------- 渲染分辨率（手机相纸锯齿的根因：dpr 被压到 1.3 + 全场景无抗锯齿） ----------
 const DPR_CAP = Math.min(window.devicePixelRatio || 1, TIER.dpr);
-const DPR_FLOOR = Math.min(DPR_CAP, 1.3);
+const DPR_FLOOR = Math.min(DPR_CAP, 1.5);
 let pixelRatio = DPR_CAP;
 let dprGoodStreak = 0;
 let dprNextAdjust = 0;
@@ -176,15 +176,31 @@ function coneRadius(u) { return envelopeRadius(1 - u); }
 function coneY(u) { return TREE_Y0 + u * TREE_H; }
 
 function galaxyPosition(scale = 1) {
-  // 散开成星云：空心球壳（内径 10 → 外径 24），中心留空避免视线方向粒子柱叠加过曝
-  const r = (10.0 + Math.pow(Math.random(), 0.8) * 14) * scale;
-  const theta = Math.random() * Math.PI * 2;
-  const cosPhi = Math.random() * 2 - 1;
-  const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+  // 散开成星云：以照片环为中心的两条旋臂 + 一层稀薄球壳晕。
+  // 早期版本是半径 10~24 的均匀球壳，桌面看着还行，手机竖屏可视宽度只有 ~14 个单位，
+  // 结果大半粒子直接飞出画外，散完只剩黑背景 —— 这才是"不惊艳"的真正原因。
+  if (Math.random() < 0.26) {
+    // 球壳晕：给星云一点纵深，避免看起来像贴纸
+    const r = (8 + Math.pow(Math.random(), 0.7) * 8) * scale;
+    const theta = Math.random() * Math.PI * 2;
+    const cosPhi = Math.random() * 2 - 1;
+    const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+    return [
+      r * sinPhi * Math.cos(theta),
+      r * cosPhi * 0.62 + 3.6,
+      r * sinPhi * Math.sin(theta * 0.9)
+    ];
+  }
+  // 旋臂盘：绕照片环铺开，胳膊随半径拧过去，一眼能看出"星系"。
+  // 盘面必须倾斜 —— 正对相机的水平盘在竖屏里会变成一条贯穿屏幕的亮带（试过，很丑）
+  const r = (5.2 + Math.pow(Math.random(), 0.62) * 7.4) * scale;
+  const arm = (Math.random() < 0.5 ? 0 : Math.PI) + r * 0.3 + (Math.random() - 0.5) * 0.78;
+  const tilt = 0.62;
+  const z0 = Math.sin(arm) * r;
   return [
-    r * sinPhi * Math.cos(theta),
-    r * cosPhi * 0.7 + 3.6,
-    r * sinPhi * Math.sin(theta)
+    Math.cos(arm) * r,
+    3.6 + z0 * Math.sin(tilt) + (Math.random() - 0.5) * 2.4,
+    z0 * Math.cos(tilt) * 0.9
   ];
 }
 
@@ -220,6 +236,8 @@ const POINT_VERT = `
   uniform float uBack;
   uniform float uHighlight;
   uniform float uTurns;
+  uniform float uSwirl;
+  uniform float uFlash;
   uniform vec3 uCamXZ;
   uniform float uFacing;
 
@@ -238,6 +256,23 @@ const POINT_VERT = `
     float e = mix(q, bk, uBack);
     vec3 pos = mix(aTree, aGalaxy, e);
 
+    // 旋涡：散开途中整片云绕 Y 轴旋进，像树被"拧"开；t=1 时 arc 归零，落点精确不跑偏。
+    // 只改位置不改数量，所以惊艳感是白拿的，不额外烧 GPU。
+    float arc = sin(3.14159265 * t);
+    if (uSwirl > 0.001 && arc > 0.001) {
+      float ang = uSwirl * arc;
+      float ca = cos(ang);
+      float sa = sin(ang);
+      pos.xz = vec2(pos.x * ca - pos.z * sa, pos.x * sa + pos.z * ca);
+    }
+
+    // 点火闪光：粒子离枝的瞬间亮一下，配合错峰延迟形成自下而上扫过的光浪
+    float flash = uFlash * exp(-pow((t - 0.2) / 0.11, 2.0));
+
+    // 星云态增益：越接近星云，颗粒越大越亮。
+    // 散开后粒子被摊到半径 20+ 的球壳里，单颗粒在屏幕上只有 1~2px，不放大就会"散完就空"
+    float gb = smoothstep(0.28, 0.9, uProgress);
+
     float g = uGrowth;
     float vis = 1.0 - smoothstep(g - 0.035, g, aU);
     float edge = exp(-pow((aU - g) / 0.055, 2.0)) * (1.0 - step(0.998, g));
@@ -254,12 +289,13 @@ const POINT_VERT = `
     }
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-    float size = aSize * uSizeScale * (1.0 + edge * 2.4 + hl * 0.45) * (300.0 / max(0.001, -mv.z));
+    float size = aSize * uSizeScale * (1.0 + edge * 2.4 + hl * 0.45 + flash * 0.85 + gb * 0.95) * (300.0 / max(0.001, -mv.z));
     gl_PointSize = max(1.15, size) * uPixelRatio;
     gl_Position = projectionMatrix * mv;
 
     vColor = mix(aColor, vec3(0.34, 0.62, 1.0), 0.2 + edge * 0.3);
-    vAlpha = (aBright + hl * 1.7 + edge * 2.6) * tw * vis * uOpacity * shade;
+    vAlpha = (aBright + hl * 1.7 + edge * 2.6) * tw * vis * uOpacity * shade * (1.0 + gb * 0.45)
+           + flash * 0.5 * uOpacity * vis;
   }
 `;
 
@@ -299,6 +335,8 @@ function makePointMaterial(overrides = {}) {
       uBack: { value: 0 },
       uHighlight: { value: 0 },
       uTurns: { value: SPIRAL_TURNS },
+      uSwirl: { value: 0.85 },
+      uFlash: { value: 0 },
       uCamXZ: { value: new THREE.Vector3(0, 0, 1) },
       uFacing: { value: 0 }
     }, overrides),
@@ -868,23 +906,28 @@ function buildRenderer() {
   $("stage").appendChild(renderer.domElement);
 }
 
-// 真实探测一次「半浮点 + 多重采样」帧缓冲是否可用：老设备上直接开 MSAA 会整屏黑掉
+// 真实探测「半浮点 + 多重采样」帧缓冲是否可用：老设备上直接开 MSAA 会整屏黑掉，
+// 所以按 4x → 2x → 关 的顺序逐级降级，保证任何机器都不黑屏。
 function canUseMultisample(samples) {
   if (!samples || !renderer || !renderer.capabilities.isWebGL2) return 0;
-  let probe = null;
-  try {
-    probe = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, samples });
-    renderer.setRenderTarget(probe);
-    const gl = renderer.getContext();
-    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    renderer.setRenderTarget(null);
-    probe.dispose();
-    return ok ? samples : 0;
-  } catch (error) {
-    if (probe) probe.dispose();
-    try { renderer.setRenderTarget(null); } catch (e) {}
-    return 0;
+  const chain = samples >= 4 ? [4, 2] : [2];
+  for (let i = 0; i < chain.length; i++) {
+    const level = chain[i];
+    let probe = null;
+    try {
+      probe = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, samples: level });
+      renderer.setRenderTarget(probe);
+      const gl = renderer.getContext();
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      renderer.setRenderTarget(null);
+      probe.dispose();
+      if (ok) return level;
+    } catch (error) {
+      if (probe) probe.dispose();
+      try { renderer.setRenderTarget(null); } catch (e) {}
+    }
   }
+  return 0;
 }
 
 // 运行时切换分辨率：渲染器 + 合成器（含 bloom 各级 mip）一起改，避免画面与后处理错位
@@ -911,7 +954,7 @@ function monitorPerformance(deltaSeconds) {
   dprFrameCount = 0;
   if (app.time < dprNextAdjust) return;
   if (fps < 44 && pixelRatio > DPR_FLOOR + 0.01) {
-    applyPixelRatio(pixelRatio - 0.2);
+    applyPixelRatio(pixelRatio - 0.15);
     dprGoodStreak = 0;
     dprNextAdjust = app.time + 1.5;
   } else if (fps > 57 && pixelRatio < DPR_CAP - 0.01) {
@@ -935,8 +978,8 @@ function buildScene() {
   camera.lookAt(lookAt);
 
   // 多重采样渲染目标：几何边缘（相纸圆角、照片方框、针叶线段）由 MSAA 做硬件抗锯齿，
-  // 比拉高分辨率便宜得多。低端机 2x，桌面 4x；探测失败则退化为无抗锯齿，绝不留黑屏。
-  const msaaPref = QUERY.get("msaa") === "0" ? 0 : (QUALITY === "high" ? 4 : 2);
+  // 比拉高分辨率便宜得多。桌面/中端 4x，低端 2x；探测失败逐级退化，绝不留黑屏。
+  const msaaPref = QUERY.get("msaa") === "0" ? 0 : (QUALITY === "low" ? 2 : 4);
   const msaaSamples = canUseMultisample(msaaPref);
   const rtScale = renderer.getPixelRatio();
   const sceneTarget = new THREE.WebGLRenderTarget(
@@ -1537,21 +1580,40 @@ function buildSnow() {
 
 function buildGround() {}
 
-function roundedCardGeometry(width, height, radius) {
-  const shape = new THREE.Shape();
-  const w = width / 2;
-  const h = height / 2;
-  shape.moveTo(-w + radius, -h);
-  shape.lineTo(w - radius, -h);
-  shape.quadraticCurveTo(w, -h, w, -h + radius);
-  shape.lineTo(w, h - radius);
-  shape.quadraticCurveTo(w, h, w - radius, h);
-  shape.lineTo(-w + radius, h);
-  shape.quadraticCurveTo(-w, h, -w, h - radius);
-  shape.lineTo(-w, -h + radius);
-  shape.quadraticCurveTo(-w, -h, -w + radius, -h);
-  // 圆角用更多分段：分段太少时相纸四角在手机上是肉眼可见的多边形折线
-  return new THREE.ShapeGeometry(shape, 24);
+// 相纸外轮廓：用一张高分辨率「圆角遮罩」贴图做透明度，而不是靠几何体走曲线。
+// 几何圆角在低分辨率下永远会有阶梯（多分段也只是把阶梯变小），贴图走双线性+mipmap 采样，
+// 边缘在任意 DPR 下都是亚像素级柔和过渡 —— 这是手机端锯齿最直接的解法。
+function roundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function makeCardAlphaTexture() {
+  const size = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  // 2px 内缩：避免最外圈像素被裁剪，也让过滤后的边缘不会半透明"缺角"
+  roundRectPath(ctx, 2, 2, size - 4, size - 4, size * 0.046);
+  ctx.fill();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = bestAniso();
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
 }
 
 // 各向异性过滤拉满：相纸是斜着朝向镜头的，各向异性不足会让纹理边缘发糊发毛
@@ -1636,7 +1698,8 @@ function featuredPhotoIndices(total) {
 
 function buildPhotos() {
   const white = makeWhiteTexture();
-  const cardGeometry = roundedCardGeometry(1, 1.25, 0.045);
+  const cardGeometry = new THREE.PlaneGeometry(1, 1.25);
+  const cardAlpha = makeCardAlphaTexture();
   const photoGeometry = new THREE.PlaneGeometry(0.82, 0.72);
   const hitGeometry = new THREE.PlaneGeometry(1.06, 1.32);
   const cards = [];
@@ -1651,7 +1714,7 @@ function buildPhotos() {
   for (let i = 0; i < total; i++) {
     const card = new THREE.Group();
     const frameMaterial = new THREE.MeshBasicMaterial({
-      color: 0xdde6f0, side: THREE.DoubleSide, transparent: true, opacity: 0.96, toneMapped: false
+      color: 0xdde6f0, alphaMap: cardAlpha, side: THREE.DoubleSide, transparent: true, opacity: 0.96, toneMapped: false
     });
     const photoMaterial = new THREE.MeshBasicMaterial({
       map: white, color: 0xededed, side: THREE.DoubleSide, transparent: true, opacity: 1, toneMapped: false, depthTest: false
@@ -2304,8 +2367,10 @@ function updateTransforms(dt) {
   const focusDim = 1 - 0.92 * app.focusAmount;
   const time = app.time;
   const ratio = renderer.getPixelRatio();
-  // 散开时（非 tree）粒子整体降亮度，避免中心过曝
-  const spread = 1 - progress * 0.55;
+  // 亮度只在"飞行途中"压一点（密度最高的时刻），两端恢复满亮：
+  // 树态不该发灰，星云态更不该发灰 —— 之前单调衰减的做法把星云压成了黑背景
+  const transit = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI);
+  const spread = 1 - 0.3 * transit;
 
   const pump = (system, opacity) => {
     if (!system) return;
@@ -2317,6 +2382,8 @@ function updateTransforms(dt) {
     uniforms.uPixelRatio.value = ratio;
     // uBack 二值选择缓动方向：散开(galaxy)用回弹曲线，收拢(tree)用单调曲线
     uniforms.uBack.value = app.mode === "tree" ? 0 : 1;
+    // 点火闪光只在散开时给：回收时同款闪光会让画面"收拢瞬间突然变亮"（之前踩过的坑）
+    if (uniforms.uFlash) uniforms.uFlash.value = app.mode === "tree" ? 0 : 1;
     if (uniforms.uCamXZ) uniforms.uCamXZ.value.copy(camDir);
   };
 
@@ -2377,7 +2444,7 @@ function updateTransforms(dt) {
   }
 
   if (atmosphere) {
-    atmosphere.material.opacity = (0.05 + 0.012 * Math.sin(time * 0.5)) * (1 - progress * 0.55);
+    atmosphere.material.opacity = (0.05 + 0.012 * Math.sin(time * 0.5)) * (1 - progress * 0.25);
     const s1 = 14 + Math.sin(time * 0.32) * 0.8;
     atmosphere.scale.set(s1, s1 * 0.92, 1);
   }
@@ -2394,7 +2461,8 @@ function updateTransforms(dt) {
   // 避免粒子收拢/散开瞬间密度骤增导致过曝。两端稳定态（树/星云）恢复完整 bloom。
   if (bloomPass) {
     const transition = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI); // 0 两端 → 1 中间
-    bloomPass.strength = 0.42 * (1 - 0.45 * transition);
+    // 过渡期只轻压 bloom：光浪靠粒子各自的闪光做"点状高光"，不需要整体过曝
+    bloomPass.strength = 0.42 * (1 - 0.24 * transition);
   }
 }
 
@@ -2514,9 +2582,11 @@ function loop(now) {
 
   if (!progressLock) {
     if (app.mode === "tree") {
-      app.progress = Math.max(0, app.progress - dt / 1.05);
+      // 回收稍快一点：收拢过程不需要太多戏剧性，别让等待变长
+      app.progress = Math.max(0, app.progress - dt / 1.15);
     } else {
-      app.progress = Math.min(1, app.progress + dt / 2.2);
+      // 散开放慢：2.2s 太快，粒子还没看清就散完了，"惊艳"全靠这 0.6s 的观赏时间
+      app.progress = Math.min(1, app.progress + dt / 2.8);
     }
   }
 
