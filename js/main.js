@@ -19,8 +19,8 @@ const DEBUG_START = QUERY.get("debug") === "1";
 
 const QUALITY_TIERS = {
   high: { dust: 52000, garland: 10000, glints: 1200, snow: 1200, bokeh: 40, stars: 1500, ripple: 7, dpr: 2, bloom: 1.0 },
-  medium: { dust: 45000, garland: 9000, glints: 800, snow: 900, bokeh: 30, stars: 1100, ripple: 5, dpr: 1.6, bloom: 0.85 },
-  low: { dust: 24000, garland: 5500, glints: 500, snow: 560, bokeh: 18, stars: 700, ripple: 4, dpr: 1.3, bloom: 0.75 }
+  medium: { dust: 45000, garland: 9000, glints: 800, snow: 900, bokeh: 30, stars: 1100, ripple: 5, dpr: 2, bloom: 0.85 },
+  low: { dust: 24000, garland: 5500, glints: 500, snow: 560, bokeh: 18, stars: 700, ripple: 4, dpr: 1.85, bloom: 0.75 }
 };
 
 function detectQuality() {
@@ -34,6 +34,15 @@ function detectQuality() {
 const QUALITY = detectQuality();
 const TIER = QUALITY_TIERS[QUALITY];
 const LOW_POWER = QUALITY !== "high";
+
+// ---------- 渲染分辨率（手机相纸锯齿的根因：dpr 被压到 1.3 + 全场景无抗锯齿） ----------
+const DPR_CAP = Math.min(window.devicePixelRatio || 1, TIER.dpr);
+const DPR_FLOOR = Math.min(DPR_CAP, 1.3);
+let pixelRatio = DPR_CAP;
+let dprGoodStreak = 0;
+let dprNextAdjust = 0;
+let dprFrameTime = 0;
+let dprFrameCount = 0;
 
 const COUNT = {
   dust: TIER.dust,
@@ -851,12 +860,69 @@ function updateIntro(dt) {
 
 function buildRenderer() {
   renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance", preserveDrawingBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, TIER.dpr));
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.setClearColor(0x000000, 1);
   $("stage").appendChild(renderer.domElement);
+}
+
+// 真实探测一次「半浮点 + 多重采样」帧缓冲是否可用：老设备上直接开 MSAA 会整屏黑掉
+function canUseMultisample(samples) {
+  if (!samples || !renderer || !renderer.capabilities.isWebGL2) return 0;
+  let probe = null;
+  try {
+    probe = new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType, samples });
+    renderer.setRenderTarget(probe);
+    const gl = renderer.getContext();
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    renderer.setRenderTarget(null);
+    probe.dispose();
+    return ok ? samples : 0;
+  } catch (error) {
+    if (probe) probe.dispose();
+    try { renderer.setRenderTarget(null); } catch (e) {}
+    return 0;
+  }
+}
+
+// 运行时切换分辨率：渲染器 + 合成器（含 bloom 各级 mip）一起改，避免画面与后处理错位
+function applyPixelRatio(ratio) {
+  pixelRatio = Math.max(DPR_FLOOR, Math.min(DPR_CAP, ratio));
+  if (!renderer) return;
+  if (Math.abs(renderer.getPixelRatio() - pixelRatio) < 0.001) return;
+  renderer.setPixelRatio(pixelRatio);
+  if (composer) {
+    composer.setPixelRatio(pixelRatio);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
+}
+
+// 帧率监测：低于阈值降一点分辨率，长时间富余再慢慢升回去（散文式自适应，不抖动）
+function monitorPerformance(deltaSeconds) {
+  if (!renderer || !composer) return;
+  if (app.time < 4 || progressLock) return;
+  dprFrameTime += deltaSeconds;
+  dprFrameCount++;
+  if (dprFrameTime < 1) return;
+  const fps = dprFrameCount / dprFrameTime;
+  dprFrameTime = 0;
+  dprFrameCount = 0;
+  if (app.time < dprNextAdjust) return;
+  if (fps < 44 && pixelRatio > DPR_FLOOR + 0.01) {
+    applyPixelRatio(pixelRatio - 0.2);
+    dprGoodStreak = 0;
+    dprNextAdjust = app.time + 1.5;
+  } else if (fps > 57 && pixelRatio < DPR_CAP - 0.01) {
+    if (++dprGoodStreak >= 3) {
+      applyPixelRatio(pixelRatio + 0.15);
+      dprGoodStreak = 0;
+      dprNextAdjust = app.time + 4;
+    }
+  } else {
+    dprGoodStreak = 0;
+  }
 }
 
 function buildScene() {
@@ -868,7 +934,18 @@ function buildScene() {
   camera.position.copy(cameraPosition);
   camera.lookAt(lookAt);
 
-  composer = new EffectComposer(renderer);
+  // 多重采样渲染目标：几何边缘（相纸圆角、照片方框、针叶线段）由 MSAA 做硬件抗锯齿，
+  // 比拉高分辨率便宜得多。低端机 2x，桌面 4x；探测失败则退化为无抗锯齿，绝不留黑屏。
+  const msaaPref = QUERY.get("msaa") === "0" ? 0 : (QUALITY === "high" ? 4 : 2);
+  const msaaSamples = canUseMultisample(msaaPref);
+  const rtScale = renderer.getPixelRatio();
+  const sceneTarget = new THREE.WebGLRenderTarget(
+    Math.max(1, Math.floor(window.innerWidth * rtScale)),
+    Math.max(1, Math.floor(window.innerHeight * rtScale)),
+    { type: THREE.HalfFloatType, samples: msaaSamples }
+  );
+  composer = new EffectComposer(renderer, sceneTarget);
+  composer.setPixelRatio(rtScale);
   composer.addPass(new RenderPass(scene, camera));
   bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.42, 0.45, 0.8);
   composer.addPass(bloomPass);
@@ -1473,7 +1550,14 @@ function roundedCardGeometry(width, height, radius) {
   shape.quadraticCurveTo(-w, h, -w, h - radius);
   shape.lineTo(-w, -h + radius);
   shape.quadraticCurveTo(-w, -h, -w + radius, -h);
-  return new THREE.ShapeGeometry(shape, 8);
+  // 圆角用更多分段：分段太少时相纸四角在手机上是肉眼可见的多边形折线
+  return new THREE.ShapeGeometry(shape, 24);
+}
+
+// 各向异性过滤拉满：相纸是斜着朝向镜头的，各向异性不足会让纹理边缘发糊发毛
+function bestAniso() {
+  const max = renderer && renderer.capabilities ? renderer.capabilities.getMaxAnisotropy() : 4;
+  return Math.max(4, Math.min(8, max));
 }
 
 function makeWhiteTexture() {
@@ -1484,7 +1568,8 @@ function makeWhiteTexture() {
   ctx.fillRect(0, 0, 512, 512);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = bestAniso();
+
   return texture;
 }
 
@@ -1524,7 +1609,7 @@ function makePlateTexture(text) {
   ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 4, 900);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = bestAniso();
   return texture;
 }
 
@@ -1624,7 +1709,7 @@ function buildPhotos() {
     if (urls[i]) {
       textureLoader.load(urls[i], texture => {
         texture.colorSpace = THREE.SRGBColorSpace;
-        texture.anisotropy = 4;
+        texture.anisotropy = bestAniso();
         coverTexture(texture, 0.82 / 0.72);
         photoMaterial.map = texture;
         photoMaterial.color.setHex(0xffffff);
@@ -2088,9 +2173,12 @@ function onResize() {
   if (!renderer) return;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, TIER.dpr));
+  renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
-  composer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) {
+    composer.setPixelRatio(pixelRatio);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
   bloomPass.resolution.set(window.innerWidth / 2, window.innerHeight / 2);
 }
 
@@ -2418,9 +2506,11 @@ function updateIntroCamera(dt) {
 function loop(now) {
   requestAnimationFrame(loop);
   if (paused) return;
-  const dt = Math.min(0.033, (now - (loop.last || now)) / 1000 || 0.016);
+  const rawDelta = Math.max(0, (now - (loop.last || now)) / 1000);
+  const dt = Math.min(0.033, rawDelta || 0.016);
   loop.last = now;
   app.time += dt;
+  monitorPerformance(rawDelta);
 
   if (!progressLock) {
     if (app.mode === "tree") {

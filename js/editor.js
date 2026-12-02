@@ -1,6 +1,6 @@
 let maxPhotos = 12;
-let maxEdge = 1280;
-const QUALITY = 0.82;
+let maxEdge = 1600;
+const QUALITY = 0.86;
 
 const $ = id => document.getElementById(id);
 const toInput = $("to");
