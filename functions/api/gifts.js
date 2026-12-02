@@ -90,7 +90,8 @@ export async function onRequestPost({ request, env }) {
     const day = new Date().toISOString().slice(0, 10);
     const rateKey = "rate:" + ip + ":" + day;
     const used = Number(await env.GIFTS.get(rateKey) || 0);
-    if (used >= 5) return json({ error: "too many requests" }, 429);
+    // 每天每 IP 允许 10 次发布：改稿常要重发几次，5 次太容易误伤正常用户
+    if (used >= 10) return json({ error: "too many requests" }, 429);
     await env.GIFTS.put(rateKey, String(used + 1), { expirationTtl: 86400 });
 
     const id = randomId(12);

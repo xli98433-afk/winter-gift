@@ -1997,6 +1997,37 @@ async function fetchGift(password) {
   }
 }
 
+// 草稿/本地演示数据存在 IndexedDB（localStorage 5MB 装不下几张 1600px 照片）
+const DRAFT_DB = "xmas-gift";
+const DRAFT_STORE = "drafts";
+
+function openDraftDb() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error("no idb")); return; }
+    const request = indexedDB.open(DRAFT_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(DRAFT_STORE)) request.result.createObjectStore(DRAFT_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("idb open failed"));
+  });
+}
+
+async function readDraft(key) {
+  try {
+    const db = await openDraftDb();
+    const value = await new Promise((resolve, reject) => {
+      const tx = db.transaction(DRAFT_STORE, "readonly");
+      const request = tx.objectStore(DRAFT_STORE).get(key);
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    if (value) return value;
+  } catch (error) {}
+  try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (error) { return null; }
+}
+
 async function loadGift() {
   if (!PARAMS.id && !PARAMS.preview && !DEMO) {
     location.replace("create.html");
@@ -2004,10 +2035,10 @@ async function loadGift() {
   }
   let data = null;
   if (PARAMS.preview) {
-    try { data = JSON.parse(localStorage.getItem("gift-draft") || "null"); } catch (error) {}
+    data = await readDraft("gift-draft");
   } else if (PARAMS.id) {
     if (PARAMS.mock) {
-      try { data = JSON.parse(localStorage.getItem("gift:" + PARAMS.id) || "null"); } catch (error) {}
+      data = await readDraft("gift:" + PARAMS.id);
     } else {
       let password = "";
       try { password = sessionStorage.getItem("gift-pw:" + PARAMS.id) || ""; } catch (error) {}

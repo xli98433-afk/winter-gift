@@ -1,6 +1,9 @@
 let maxPhotos = 12;
 let maxEdge = 1600;
 const QUALITY = 0.86;
+// 单张压缩后目标上限：12 张 ≈ 5MB，稳压服务端 12MB 总量 / 2MB 单张的红线，
+// 也避免 Worker 解码超大 body 时 CPU 超时。只压超标的图，正常照片仍是 1600px + q0.86。
+const PHOTO_BUDGET = 420 * 1024;
 
 const $ = id => document.getElementById(id);
 const toInput = $("to");
@@ -41,18 +44,39 @@ function payload() {
   };
 }
 
-async function compress(file) {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+function encodeJpeg(bitmap, edge, quality) {
+  const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, width, height);
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+function dataUrlBytes(url) {
+  const comma = url.indexOf(",");
+  return Math.round((url.length - comma - 1) * 3 / 4);
+}
+
+async function compress(file) {
+  const bitmap = await createImageBitmap(file);
+  let edge = maxEdge;
+  let quality = QUALITY;
+  let out = "";
+  // 逐步降质/降边，直到落进预算：绝大多数照片第一次就通过，只有超大图才会多编码几次
+  for (let i = 0; i < 8; i++) {
+    out = encodeJpeg(bitmap, edge, quality);
+    if (dataUrlBytes(out) <= PHOTO_BUDGET) break;
+    if (quality > 0.66) quality -= 0.05;
+    else if (edge > 900) edge = Math.round(edge * 0.86);
+    else break;
+  }
   if (bitmap.close) bitmap.close();
-  return canvas.toDataURL("image/jpeg", QUALITY);
+  return out;
 }
 
 async function addFiles(files) {
@@ -150,6 +174,47 @@ function loadMeta() {
   } catch (error) {}
 }
 
+// ---------- 草稿存储：IndexedDB 优先 ----------
+// localStorage 只有 5MB 且按 UTF-16 双字节计费，3 张 1600px 照片就会 quota 超标，
+// 这正是"只能上传三张"的真凶。IndexedDB 配额是按磁盘百分比给的，几十 MB 毫无压力。
+const DRAFT_DB = "xmas-gift";
+const DRAFT_STORE = "drafts";
+
+function openDraftDb() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error("no idb")); return; }
+    const request = indexedDB.open(DRAFT_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(DRAFT_STORE)) request.result.createObjectStore(DRAFT_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("idb open failed"));
+  });
+}
+
+async function saveDraft(key, value) {
+  try {
+    const db = await openDraftDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(DRAFT_STORE, "readwrite");
+      tx.objectStore(DRAFT_STORE).put(value, key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return true;
+  } catch (error) {
+    // 老浏览器/隐私模式兜底：仍然试一次 localStorage，只是容量有限
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (fallbackError) {
+      return false;
+    }
+  }
+}
+
 function openResult(url, note) {
   resultUrl.value = url;
   resultNote.textContent = note;
@@ -182,26 +247,28 @@ async function copyLink() {
   }
 }
 
-function localPreview() {
+async function localPreview() {
   if (!items.length) {
     toast("先添加至少一张照片");
     return;
   }
-  try {
-    localStorage.setItem("gift-draft", JSON.stringify(payload()));
-  } catch (error) {
-    toast("照片太大，换几张再试");
+  // 先同步开一个空白页占位：iOS Safari 在 await 之后会认定"用户手势已失效"，弹窗被直接拦掉
+  const win = window.open("", "_blank");
+  const saved = await saveDraft("gift-draft", payload());
+  if (!saved) {
+    if (win) win.close();
+    toast("预览缓存失败，请直接点「生成链接」");
     return;
   }
-  window.open("index.html?preview=1", "_blank");
+  if (win) win.location.href = "index.html?preview=1";
+  else window.open("index.html?preview=1", "_blank");
 }
 
-function mockPublish() {
+async function mockPublish() {
   const id = "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  try {
-    localStorage.setItem("gift:" + id, JSON.stringify(payload()));
-  } catch (error) {
-    toast("照片太大，换几张再试");
+  const saved = await saveDraft("gift:" + id, payload());
+  if (!saved) {
+    toast("本地演示缓存失败，请直接点「生成链接」");
     return;
   }
   const url = new URL("index.html?g=" + encodeURIComponent(id) + "&mock=1", location.href).href;
