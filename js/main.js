@@ -226,6 +226,12 @@ const POINT_VERT = `
   attribute float aU;
   attribute float aDelay;
   attribute float aKind;
+#ifdef USE_BOX
+  // 礼物盒目标点：与树、星云共用同一批粒子，只是换一组落点，零新增开销
+  attribute vec3 aBox;
+  attribute float aPart;   // 0 = 盒身, 1 = 盒盖（打开时向上翻飞）
+  attribute float aEdge;   // 0 = 面内, 0.5 = 丝带, 1 = 棱
+#endif
 
   uniform float uTime;
   uniform float uProgress;
@@ -240,6 +246,9 @@ const POINT_VERT = `
   uniform float uFlash;
   uniform vec3 uCamXZ;
   uniform float uFacing;
+  uniform float uBox;    // 0 = 星云, 1 = 盒子成形
+  uniform float uOpen;   // 0 = 盒盖闭合, 1 = 完全散尽
+  uniform float uSolid;  // 实体盒体不透明度（1 = 实心还在，0 = 已化掉）
 
   varying vec3 vColor;
   varying float vAlpha;
@@ -266,16 +275,69 @@ const POINT_VERT = `
       pos.xz = vec2(pos.x * ca - pos.z * sa, pos.x * sa + pos.z * ca);
     }
 
+#ifdef USE_BOX
+    // ——— 第三形态：整片星云收拢成一只礼物盒 ———
+    float bt = clamp(uBox, 0.0, 1.0);
+    float be = 1.0 - pow(1.0 - bt, 4.0);
+    // 汇聚途中整团再绕中心旋进一次，落点靠 be=1 时旋转归零保证精确
+    float bArc = sin(3.14159265 * bt) * 1.5;
+    float bc = cos(bArc);
+    float bs = sin(bArc);
+    pos.xz = vec2(pos.x * bc - pos.z * bs, pos.x * bs + pos.z * bc);
+    pos = mix(pos, aBox, be);
+    // 成形后极轻的呼吸，让盒子像"活的"而不是一块静态点阵
+    pos.y += sin(uTime * 1.1 + aPhase * 6.2831) * 0.016 * bt;
+
+    // 打开：盒盖先被顶飞，盒身随后炸成雾。
+    // 只做"整体等比外扩"会看起来像盒子在膨胀，必须给每颗粒子一个随机方向才会散开
+    float ot = clamp(uOpen, 0.0, 1.0);
+    float lid = step(0.5, aPart);
+    if (ot > 0.0005) {
+      vec3 dir = normalize(aBox - vec3(0.0, 3.6, 0.0) + vec3(0.0001));
+      // 每个粒子一条自己的逃逸方向（用已有的 aPhase 生成，不必新增属性）
+      vec3 jitter = normalize(vec3(
+        sin(aPhase * 27.31 + 1.7),
+        sin(aPhase * 41.77 + 0.4),
+        sin(aPhase * 13.93 + 2.9)
+      ) + vec3(0.0001));
+      float lidT = clamp(ot / 0.5, 0.0, 1.0);
+      float lidK = pow(lidT, 1.7);
+      float bodyT = clamp((ot - 0.1) / 0.6, 0.0, 1.0);
+      // 平方缓动：前段几乎不动，攒到后半段才真正炸开。
+      // 用 ease-out 会让盒子在 0.3 秒内就散成一团星尘，看不到"盒子空了"那一下
+      float bodyK = bodyT * bodyT;
+      // 棱线是盒子的"骨架"，让它比盒面更晚散：盒子会像是先裂开再解体，
+      // 而不是一瞬间糊成一团看不出形状的星尘
+      float jitterScale = aEdge > 0.75 ? 0.22 : 1.0;
+      // 盖面粒子的抬升量要和实体盖子对齐（原来 9.5 会飞到实体盖子上面，
+      // 画面上变成"飞碟 + 下面还有个盖子"）
+      pos += dir * mix(bodyK * 5.5, lidK * 1.8, lid);
+      // 随机位移要等盒子先"撑大"之后才起作用：一上来就雾化会让方形在两三帧内变成一团圆云
+      pos += jitter * mix(bodyK * bodyK * 5.0 * jitterScale, lidK * 1.5, lid);
+      pos.y += lid * lidK * 5.4;
+      pos.y -= (1.0 - lid) * bodyK * 1.8;
+    }
+
+    // 打开瞬间的一记闷响式闪光（很短，只亮一下就散）
+    float burst = exp(-pow((ot - 0.055) / 0.075, 2.0)) * 0.85 * bt;
+#endif
+
     // 点火闪光：粒子离枝的瞬间亮一下，配合错峰延迟形成自下而上扫过的光浪
     float flash = uFlash * exp(-pow((t - 0.2) / 0.11, 2.0));
 
     // 星云态增益：越接近星云，颗粒越大越亮。
     // 散开后粒子被摊到半径 20+ 的球壳里，单颗粒在屏幕上只有 1~2px，不放大就会"散完就空"
-    float gb = smoothstep(0.28, 0.9, uProgress);
+    // 盒子态关掉：粒子重新挤进 5.6 见方的空间，再放大就糊成一片白
+    float gb = smoothstep(0.28, 0.9, uProgress) * (1.0 - uBox);
 
     float g = uGrowth;
     float vis = 1.0 - smoothstep(g - 0.035, g, aU);
     float edge = exp(-pow((aU - g) / 0.055, 2.0)) * (1.0 - step(0.998, g));
+#ifdef USE_BOX
+    // 盒子态不受"树长到哪亮到哪"影响，也不该有生长边缘的光晕
+    vis = mix(vis, 1.0, bt);
+    edge = edge * (1.0 - bt);
+#endif
 
     vec3 outward = normalize(vec3(pos.x, 0.0, pos.z) + vec3(0.0001));
     float face = dot(outward, uCamXZ);
@@ -290,12 +352,33 @@ const POINT_VERT = `
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     float size = aSize * uSizeScale * (1.0 + edge * 2.4 + hl * 0.45 + flash * 0.85 + gb * 0.95) * (300.0 / max(0.001, -mv.z));
+#ifdef USE_BOX
+    // 丝带颗粒少，靠"大而柔"而不是"小而亮"才能保住金色（小而亮的点叠起来一定是白的）
+    float ribbonBoost = (aEdge > 0.25 && aEdge < 0.75) ? 0.85 : 0.55;
+    size *= 1.0 + bt * ribbonBoost;
+#endif
     gl_PointSize = max(1.15, size) * uPixelRatio;
     gl_Position = projectionMatrix * mv;
 
     vColor = mix(aColor, vec3(0.34, 0.62, 1.0), 0.2 + edge * 0.3);
     vAlpha = (aBright + hl * 1.7 + edge * 2.6) * tw * vis * uOpacity * shade * (1.0 + gb * 0.45)
            + flash * 0.5 * uOpacity * vis;
+#ifdef USE_BOX
+    // 盒子态换一套独立亮度：几万颗粒子挤在 5 米见方里，沿用霜晶亮度会立刻烧成白块。
+    // 丝带颗粒少（6%），必须靠亮度而不是密度才能从面里跳出来，金才不会被人误看成白
+    // 棱线亮度收到 0.30：实体盒体和丝带已经把结构讲清楚了，
+    // 点云棱线再顶着 0.50 就会在盒边糊出一圈白噪点，像磨损
+    // 实体盒子退场时（uSolid 从 1 掉到 0）粒子要顶上来：否则实心一消失，
+    // 画面会在同一秒"暗一下"，再慢慢被星尘填满，中间那一拍很掉价
+    float solidBoost = 1.0 + (1.0 - uSolid) * 2.2;
+    float boxLight = (aEdge > 0.75 ? 0.30 : (aEdge > 0.25 ? 0.42 : 0.075)) * solidBoost;
+    vColor = mix(vColor, vec3(0.86, 0.94, 1.0), bt * 0.6);
+    if (aEdge > 0.25 && aEdge < 0.75) vColor = mix(vColor, vec3(1.0, 0.66, 0.22), bt);
+    vAlpha = vAlpha * (1.0 - bt) + (boxLight + burst) * tw * uOpacity * bt;
+    // 打开后整盒淡出，最后只剩干净的夜空。
+    // 晚一点才开始淡：先让粒子飞出去被看见，飞远了自然就暗了，比一边飞一边消失更像"散开"
+    vAlpha *= 1.0 - smoothstep(0.45, 0.95, ot);
+#endif
   }
 `;
 
@@ -323,7 +406,7 @@ const POINT_FRAG = `
   }
 `;
 
-function makePointMaterial(overrides = {}) {
+function makePointMaterial(overrides = {}, defines = null) {
   return new THREE.ShaderMaterial({
     uniforms: Object.assign({
       uTime: { value: 0 },
@@ -337,9 +420,13 @@ function makePointMaterial(overrides = {}) {
       uTurns: { value: SPIRAL_TURNS },
       uSwirl: { value: 0.85 },
       uFlash: { value: 0 },
+      uBox: { value: 0 },
+      uOpen: { value: 0 },
+      uSolid: { value: 1 },
       uCamXZ: { value: new THREE.Vector3(0, 0, 1) },
       uFacing: { value: 0 }
     }, overrides),
+    defines: defines || {},
     vertexShader: POINT_VERT,
     fragmentShader: POINT_FRAG,
     transparent: true,
@@ -384,8 +471,19 @@ const app = {
   focusAmount: 0,
   time: 0,
   growth: 0,
-  started: false
+  started: false,
+  // 第三幕：照片看完 → 粒子收拢成礼物盒 → 点开 → 散尽
+  box: 0,          // 0 星云形态，1 盒子成形
+  boxTarget: 0,
+  open: 0,         // 0 盒盖闭合，1 完全散尽
+  openTarget: 0,
+  seen: new Set(), // 已看过的照片索引（全部看过才放出礼物入口）
+  giftReady: false,
+  opened: false
 };
+
+let finaleShown = false;
+let giftHintShown = false;
 
 const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
 const cameraOrbit = { theta: 0.7, phi: 1.18, targetTheta: 0.7, targetPhi: 1.18 };
@@ -453,13 +551,13 @@ function makeBokehTexture() {
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext("2d");
   const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  // 单调递减的柔和衰减，峰值很低，避免形成"平顶圆盘"
-  g.addColorStop(0.0, "rgba(236,246,255,0.13)");
-  g.addColorStop(0.35, "rgba(230,242,255,0.105)");
-  g.addColorStop(0.58, "rgba(224,238,255,0.068)");
-  g.addColorStop(0.78, "rgba(216,232,255,0.03)");
-  g.addColorStop(0.92, "rgba(208,226,255,0.009)");
-  g.addColorStop(1, "rgba(200,220,255,0)");
+  // 严格的高斯衰减：旧版 0→0.35 几乎没掉，叠出来是个"平顶灰圆盘"，看着像脏了。
+  // 现在峰值压低、边缘一路平滑收到 0，才是光斑该有的样子
+  const stops = [
+    [0.00, 0.200], [0.20, 0.170], [0.40, 0.106], [0.60, 0.047],
+    [0.75, 0.021], [0.88, 0.009], [0.96, 0.002], [1.00, 0.000]
+  ];
+  stops.forEach(([r, a]) => g.addColorStop(r, `rgba(232,243,255,${a})`));
   ctx.fillStyle = g;
   ctx.beginPath();
   ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
@@ -1146,6 +1244,200 @@ function buildNeedles() {
   scene.add(needleSystem);
 }
 
+// ---------- 礼物盒（第三形态）：整片星云收拢成的点云盒子 ----------
+// 尺寸受手机竖屏限制：fov 58 + aspect 0.46，相机距 13.5 时横向只有约 6.6 个单位可见，
+// 盒子再宽就会被切掉两边（和之前星云"散完就空"是同一个坑）
+const BOX = { w: 5.6, h: 4.6, d: 5.2, y: 3.6, ribbon: 0.42 };
+const LID_H = 0.56;
+
+// 纯粒子点云看起来是个"透明线框笼子"，12 条棱全透出来，很难一眼认出是礼物。
+// 所以补一层实体：暗色盒体挡住背面 + 金色丝带 + 立起来的蝴蝶结。
+// 成本只有几百个三角形，比再加几万颗粒子便宜得多。
+let giftBoxGroup = null, giftBody = null, giftLid = null, giftRibbon = null;
+let giftRibbonMat = null, giftLidRibbonMat = null, giftBodyMat = null, giftLidMat = null;
+
+function buildGiftBox() {
+  giftBoxGroup = new THREE.Group();
+  giftBoxGroup.visible = false;
+
+  const hx = BOX.w / 2, hy = BOX.h / 2, hz = BOX.d / 2, lo = BOX.y - hy;
+
+  // 盒体比粒子面缩进 1%：表面粒子仍在盒体之前，背面粒子被它挡住。
+  // 必须是五片独立的面板（不含盖面）—— 盒子要"开"，盖得单独能飞走
+  // DoubleSide：盒子会自转，任何一面都有机会被从背面看到，单面材质会直接"漏"出内部
+  const shellMat = new THREE.MeshBasicMaterial({
+    color: 0x0d1930, transparent: true, opacity: 0, depthWrite: true, toneMapped: false, side: THREE.DoubleSide
+  });
+  giftBodyMat = shellMat;
+  giftBody = new THREE.Group();
+  giftBody.renderOrder = -1;
+  const panel = (w, h) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), shellMat);
+    m.renderOrder = -1;
+    return m;
+  };
+  // 四个侧面：法线朝外，[-X, +X, +Z, -Z]
+  const sides = [
+    { size: [BOX.d * 0.985, BOX.h * 0.985], pos: [-hx + 0.02, BOX.y, 0], rot: [0, -Math.PI / 2, 0] },
+    { size: [BOX.d * 0.985, BOX.h * 0.985], pos: [hx - 0.02, BOX.y, 0], rot: [0, Math.PI / 2, 0] },
+    { size: [BOX.w * 0.985, BOX.h * 0.985], pos: [0, BOX.y, hz - 0.02], rot: [0, 0, 0] },
+    { size: [BOX.w * 0.985, BOX.h * 0.985], pos: [0, BOX.y, -hz + 0.02], rot: [0, Math.PI, 0] }
+  ];
+  sides.forEach(({ size, pos, rot }) => {
+    const m = panel(size[0], size[1]);
+    m.position.set(pos[0], pos[1], pos[2]);
+    m.rotation.set(rot[0], rot[1], rot[2]);
+    giftBody.add(m);
+  });
+  const bottom = panel(BOX.w * 0.985, BOX.d * 0.985);
+  bottom.position.set(0, lo + 0.02, 0);
+  bottom.rotation.x = -Math.PI / 2;
+  giftBody.add(bottom);
+  giftBoxGroup.add(giftBody);
+
+  // 盒盖：有厚度的一整块（0.16 的薄板抬起来像一张纸，完全不像盖子）
+  giftLid = new THREE.Mesh(
+    new THREE.BoxGeometry(BOX.w * 0.99, LID_H, BOX.d * 0.99),
+    shellMat.clone()
+  );
+  // 盖子坐在盒沿以内（顶端与粒子顶面齐平）：整块浮在盒子上面会把粒子顶面扣住，
+  // 盖子上一点星光都没有，和盒身的质感直接断层
+  giftLid.position.set(0, BOX.y + hy - LID_H / 2 - 0.006, 0);
+  giftLidMat = giftLid.material;
+  giftBoxGroup.add(giftLid);
+
+  // 丝带：贴着盒面外侧的薄片（不能用一根贯穿的板子 —— 板子在盒体里面，会被挡住）
+  giftRibbonMat = new THREE.MeshBasicMaterial({
+    color: 0xf3c877, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide
+  });
+  const top = BOX.y + hy, out = 0.008;
+
+  // 盒身丝带：四个侧面各一条竖带，跟着盒身一起淡出
+  giftRibbon = new THREE.Group();
+  const addStrip = (parent, w, h, pos, rot) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), giftRibbonMat);
+    m.position.set(pos[0], pos[1], pos[2]);
+    if (rot) m.rotation.set(rot[0] || 0, rot[1] || 0, rot[2] || 0);
+    parent.add(m);
+    return m;
+  };
+  // 竖带比盒身矮 2%：等高的话会从盒沿上探出两个金色小尖，像没贴齐
+  const ribbonH = BOX.h * 0.98;
+  addStrip(giftRibbon, BOX.ribbon, ribbonH, [0, BOX.y, hz + out]);
+  addStrip(giftRibbon, BOX.ribbon, ribbonH, [0, BOX.y, -hz - out]);
+  addStrip(giftRibbon, BOX.ribbon, ribbonH, [hx + out, BOX.y, 0], [0, Math.PI / 2, 0]);
+  addStrip(giftRibbon, BOX.ribbon, ribbonH, [-hx - out, BOX.y, 0], [0, Math.PI / 2, 0]);
+  giftBoxGroup.add(giftRibbon);
+
+  // 盖上的十字丝带与蝴蝶结挂在盒盖下：盖子飞走时，缎带必须跟着走，
+  // 否则会出现"盖子飞了、蝴蝶结还悬在半空"的穿帮
+  const lidDeco = new THREE.Group();
+  const lidTop = LID_H / 2 + 0.004;
+  addStrip(lidDeco, BOX.ribbon, BOX.d, [0, lidTop, 0], [-Math.PI / 2, 0, 0]);
+  addStrip(lidDeco, BOX.w, BOX.ribbon, [0, lidTop, 0], [-Math.PI / 2, 0, 0]);
+
+  // 蝴蝶结：两个椭圆环绕节点向外撑开。绕 Y 各转 ~0.95 是关键 ——
+  // 正对镜头的两个正圆看起来像一副眼镜，侧倾成椭圆才有"缎带绕出来"的感觉
+  const loop = new THREE.TorusGeometry(0.37, 0.068, 8, 26);
+  loop.translate(0.37 + 0.068, 0, 0);
+  loop.scale(1.05, 0.70, 1);
+  // 环的半高约 0.26：结的位置必须抬到 0.24，否则环的下半截会陷进盖面被深度剔掉，
+  // 只剩上半截，看起来像一串虚线
+  const knotY = LID_H / 2 + 0.24;
+  [-1, 1].forEach(side => {
+    const half = new THREE.Mesh(loop, giftRibbonMat);
+    half.position.set(0, knotY, 0);
+    // 绕 Y 0.95 会把其中一个环转成几乎正侧面，投影成一条细缝；0.58 两边都还是椭圆
+    half.rotation.set(0.16, side * 0.58, side * 0.46);
+    lidDeco.add(half);
+  });
+  const knot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12), giftRibbonMat);
+  knot.position.set(0, LID_H / 2 + 0.13, 0);
+  lidDeco.add(knot);
+  // 两条飘带顺着盖面垂下一点，避免蝴蝶结像两个悬空的圈
+  [-1, 1].forEach(side => {
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.028, 0.86), giftRibbonMat);
+    tail.position.set(side * 0.38, LID_H / 2 + 0.04, 0.30);
+    tail.rotation.y = side * 0.42;
+    lidDeco.add(tail);
+  });
+  giftLid.add(lidDeco);
+  // 盖子上的缎带要跟盖子一起飞，用独立材质，才能和盒身丝带各自淡出
+  giftLidRibbonMat = giftRibbonMat.clone();
+  lidDeco.traverse(node => { if (node.material) node.material = giftLidRibbonMat; });
+  scene.add(giftBoxGroup);
+}
+
+// 点击判定用包围盒，比逐粒子射线检测便宜得多
+const BOX_BOUNDS = new THREE.Box3(
+  new THREE.Vector3(-BOX.w / 2 - 0.35, BOX.y - BOX.h / 2 - 0.35, -BOX.d / 2 - 0.35),
+  new THREE.Vector3(BOX.w / 2 + 0.35, BOX.y + BOX.h / 2 + 0.8, BOX.d / 2 + 0.35)
+);
+
+const BOX_EDGES = (() => {
+  const hx = BOX.w / 2, hy = BOX.h / 2, hz = BOX.d / 2;
+  const lo = BOX.y - hy, hi = BOX.y + hy;
+  return [
+    [[-hx, lo, -hz], [-hx, hi, -hz]], [[hx, lo, -hz], [hx, hi, -hz]],
+    [[hx, lo, hz], [hx, hi, hz]], [[-hx, lo, hz], [-hx, hi, hz]],
+    [[-hx, hi, -hz], [hx, hi, -hz]], [[hx, hi, -hz], [hx, hi, hz]],
+    [[hx, hi, hz], [-hx, hi, hz]], [[-hx, hi, hz], [-hx, hi, -hz]],
+    [[-hx, lo, -hz], [hx, lo, -hz]], [[hx, lo, -hz], [hx, lo, hz]],
+    [[hx, lo, hz], [-hx, lo, hz]], [[-hx, lo, hz], [-hx, lo, -hz]]
+  ];
+})();
+
+// out = [x, y, z, part(0 盒身 / 1 盒盖), edge(0 面内 / 0.5 丝带 / 1 棱)]
+function giftBoxPoint(rand, out) {
+  const hx = BOX.w / 2, hy = BOX.h / 2, hz = BOX.d / 2, cy = BOX.y;
+  const lo = cy - hy, hi = cy + hy;
+  const r = rand();
+  let part = 0;
+  let edge = 0;
+
+  if (r < 0.085) {
+    // 棱线：点云盒子能不能被一眼认出是盒子，全靠这 12 条边
+    const e = BOX_EDGES[(rand() * 12) | 0];
+    const t = rand();
+    out[0] = e[0][0] + (e[1][0] - e[0][0]) * t;
+    out[1] = e[0][1] + (e[1][1] - e[0][1]) * t;
+    out[2] = e[0][2] + (e[1][2] - e[0][2]) * t;
+    part = out[1] > hi - 0.02 ? 1 : 0;
+    edge = 1;
+  } else if (r < 0.13) {
+    // 蝴蝶结：两个立在盖顶的金环。丝带本体不在这里单独撒点，
+    // 而是把盒面上落在带子范围内的粒子染成金色 —— 独立撒点必然和面重叠，叠加后一定是白的
+    edge = 0.5;
+    const side = rand() < 0.5 ? -1 : 1;
+    const a = rand() * Math.PI * 2;
+    const rr = 0.94 + (rand() - 0.5) * 0.12;
+    out[0] = side * (0.54 + Math.cos(a) * 0.48 * rr);
+    out[1] = hi + 0.36 + Math.sin(a) * 0.32 * rr;
+    out[2] = (rand() - 0.5) * 0.2;
+    part = 1;
+  } else {
+    // 盒面：六个面均匀铺点
+    const f = rand() * 6;
+    const u = rand() * 2 - 1;
+    const v = rand() * 2 - 1;
+    if (f < 1) { out[0] = -hx; out[1] = cy + v * hy; out[2] = u * hz; }
+    else if (f < 2) { out[0] = hx; out[1] = cy + v * hy; out[2] = u * hz; }
+    else if (f < 3) { out[0] = u * hx; out[1] = cy + v * hy; out[2] = -hz; }
+    else if (f < 4) { out[0] = u * hx; out[1] = cy + v * hy; out[2] = hz; }
+    else if (f < 5) { out[0] = u * hx; out[1] = hi; out[2] = v * hz; part = 1; }
+    else { out[0] = u * hx; out[1] = lo; out[2] = v * hz; part = 0; }
+
+    // 落在丝带范围内就染金：这样带子密度和盒面一致，颜色才不会被冷白淹没
+    if (out[1] > lo + 0.02 && (Math.abs(out[0]) < BOX.ribbon || Math.abs(out[2]) < BOX.ribbon)) {
+      edge = 0.5;
+    }
+  }
+
+  out[3] = part;
+  out[4] = edge;
+}
+
 function buildDust() {
   // 枝梢霜晶碎钻（主粒子）
   const count = COUNT.dust;
@@ -1162,6 +1454,20 @@ function buildDust() {
   const rand = TREE_RAND;
   const point = new Float32Array(5);
 
+  // 盒子用独立随机源：复用 TREE_RAND 会挪动后续所有粒子的随机数位置，
+  // 整棵树的形态会跟着变（已经调好的观感不能因为加功能而走样）
+  const boxes = new Float32Array(count * 3);
+  const parts = new Float32Array(count);
+  const edges = new Float32Array(count);
+  const boxPoint = new Float32Array(5);
+  let bseed = 20261225;
+  const brand = () => {
+    bseed = (bseed + 0x6d2b79f5) | 0;
+    let x = Math.imul(bseed ^ (bseed >>> 15), 1 | bseed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+
   for (let i = 0; i < count; i++) {
     const i3 = i * 3;
     const br = pickBranch(TREE_FORM, rand);
@@ -1172,6 +1478,11 @@ function buildDust() {
 
     const g = galaxyPosition(1.05);
     gal[i3] = g[0]; gal[i3 + 1] = g[1]; gal[i3 + 2] = g[2];
+
+    giftBoxPoint(brand, boxPoint);
+    boxes[i3] = boxPoint[0]; boxes[i3 + 1] = boxPoint[1]; boxes[i3 + 2] = boxPoint[2];
+    parts[i] = boxPoint[3];
+    edges[i] = boxPoint[4];
 
     const spark = rand();
     sizes[i] = 0.010 + Math.pow(spark, 2.4) * 0.032;
@@ -1199,9 +1510,15 @@ function buildDust() {
   geometry.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
   geometry.setAttribute("aDelay", new THREE.BufferAttribute(delays, 1));
   geometry.setAttribute("aKind", new THREE.BufferAttribute(kinds, 1));
+  geometry.setAttribute("aBox", new THREE.BufferAttribute(boxes, 3));
+  geometry.setAttribute("aPart", new THREE.BufferAttribute(parts, 1));
+  geometry.setAttribute("aEdge", new THREE.BufferAttribute(edges, 1));
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 26);
 
-  particleSystem = new THREE.Points(geometry, makePointMaterial({ uSizeScale: { value: LOW_POWER ? 1.15 : 1 }, uFacing: { value: 0.55 } }));
+  particleSystem = new THREE.Points(geometry, makePointMaterial({
+    uSizeScale: { value: LOW_POWER ? 1.15 : 1 },
+    uFacing: { value: 0.55 }
+  }, { USE_BOX: "" }));
   particleSystem.frustumCulled = false;
   scene.add(particleSystem);
 
@@ -1538,7 +1855,7 @@ function buildSnow() {
   for (let i = 0; i < COUNT.bokeh; i++) {
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
       map: bokehTexture, color: 0xe8f4ff, transparent: true,
-      opacity: 0.3 + Math.random() * 0.4, depthWrite: false, depthTest: false,
+      opacity: 0.16 + Math.random() * 0.18, depthWrite: false, depthTest: false,
       blending: THREE.AdditiveBlending, toneMapped: false
     }));
     const scale = 0.7 + Math.pow(Math.random(), 1.6) * 2.2;
@@ -1548,7 +1865,8 @@ function buildSnow() {
       (Math.random() - 0.5) * 30 + 3.6,
       -6.0 + Math.random() * 12
     );
-    sprite.userData = { speed: 0.08 + Math.random() * 0.2, phase: Math.random() * 6.28, alpha: 0.3 + Math.random() * 0.4 };
+    // 注意：material.opacity 每帧会被 userData.alpha 覆写，真正生效的是这里的值
+    sprite.userData = { speed: 0.08 + Math.random() * 0.2, phase: Math.random() * 6.28, alpha: 0.16 + Math.random() * 0.18 };
     bokehGroup.add(sprite);
   }
   scene.add(bokehGroup);
@@ -2029,7 +2347,8 @@ async function readDraft(key) {
 }
 
 async function loadGift() {
-  if (!PARAMS.id && !PARAMS.preview && !DEMO) {
+  // gift 参数是礼物盒阶段的调试入口，不该被"没有 id 就跳去创作页"拦下
+  if (!PARAMS.id && !PARAMS.preview && !DEMO && !QUERY.get("gift")) {
     location.replace("create.html");
     return;
   }
@@ -2186,6 +2505,7 @@ function buildAll() {
   buildSnow();
   buildGround();
   buildPhotos();
+  buildGiftBox();
   buildCaptions();
   buildIntroMeteor();
   bindUI();
@@ -2235,6 +2555,34 @@ function applyQueryState() {
     app.progress = 0;
     app.target = 0;
   }
+  // 调试用：直接进礼物盒。?gift=1 已成形待点击，?gift=1&open=1 已开箱散尽，
+  // ?gift=1&open=1&op=0.4 可以停在开箱过程中间的任意一帧
+  if (QUERY.get("gift")) {
+    app.growth = 1;
+    introDone = true;
+    progressLock = true;
+    if (meteorGroup) meteorGroup.visible = false;
+    if (meteorTail) meteorTail.visible = false;
+    app.mode = "gift";
+    app.progress = 1;
+    app.target = 1;
+    document.body.classList.add("gift-mode");
+    app.boxTarget = QUERY.get("box") !== null ? Number(QUERY.get("box")) : 1;
+    app.box = app.boxTarget;
+    if (QUERY.get("open") === "1") {
+      // 给了 op 就停在那一帧（相当于锁定），方便逐帧检查开箱过程
+      const op = QUERY.get("op");
+      app.openTarget = op !== null ? Number(op) : 1;
+      app.open = app.openTarget;
+      app.opened = app.openTarget > 0.5;
+      $("hint").textContent = "";
+      if (app.open > 0.62) {
+        finaleShown = true;
+        $("finale").classList.add("show");
+      }
+    }
+    snapScene();
+  }
   // 调试用：直接指定散开/回收进度（0=树，1=星云），便于观察错峰过渡。
   // 放在最后，覆盖 state 的默认 progress；锁定后 loop 不再自动更新 progress。
   if (QUERY.get("progress") !== null) {
@@ -2281,6 +2629,7 @@ function setMode(mode) {
   app.mode = mode;
   document.body.classList.toggle("focus-mode", mode === "focus");
   document.body.classList.toggle("galaxy-mode", mode === "galaxy");
+  document.body.classList.toggle("gift-mode", mode === "gift");
   if (mode === "tree") {
     app.target = 0;
     app.focusIndex = -1;
@@ -2292,6 +2641,10 @@ function setMode(mode) {
   } else if (mode === "focus") {
     app.target = 1;
     updateHint();
+  } else if (mode === "gift") {
+    app.target = 1;
+    app.focusIndex = -1;
+    updateHint();
   }
 }
 
@@ -2299,6 +2652,11 @@ function updateHint() {
   const gestures = !!camStream;
   let text = "";
   if (app.mode === "focus") text = gestures ? "捏合或点击任意处返回" : "点击任意处返回";
+  else if (app.mode === "gift") {
+    if (app.openTarget >= 1) text = "";
+    else if (app.box < 0.72) text = "";
+    else text = gestures ? "捏合打开礼物" : "点击盒子，打开礼物";
+  }
   else if (app.mode === "galaxy") text = gestures ? "张开手掌环绕 · 捏合看照片 · 握拳收回" : "拖拽旋转 · 点击照片放大";
   else text = gestures ? "张开手掌散开 · 握拳收回" : "点击空白处散开 · 点击照片查看";
   $("hint").textContent = text;
@@ -2313,6 +2671,44 @@ function focusPhoto(index) {
   if (CAPTIONS[index]) activateCaption(index, false);
   else hideCaption();
   updateHint();
+  markSeen(index);
+}
+
+// ---- 第三幕：看完照片后的礼物盒 ----
+function markSeen(index) {
+  if (app.giftReady || DEMO) return;
+  app.seen.add(index);
+  const total = photoSystem ? photoSystem.cards.length : COUNT.photos;
+  if (app.seen.size < total) return;
+  app.giftReady = true;
+  // 等这张照片被看几秒再浮出入口，否则字一冒出来就把她注意力抢走了
+  setTimeout(maybeShowCue, 2200);
+}
+
+function maybeShowCue() {
+  if (!app.giftReady || app.opened || app.mode === "gift") return;
+  const cue = $("giftCue");
+  if (cue) cue.classList.remove("hidden");
+  // 入口浮出后底部只留一句祝福，否则提示语会压在 Merry Christmas 上
+  document.body.classList.add("cue-mode");
+}
+
+function enterGift() {
+  if (app.mode === "gift" || app.opened) return;
+  hideCaption();
+  const cue = $("giftCue");
+  if (cue) cue.classList.add("hidden");
+  document.body.classList.remove("cue-mode");
+  setMode("gift");
+  app.boxTarget = 1;
+  updateHint();
+}
+
+function openGift() {
+  if (app.mode !== "gift" || app.opened || app.box < 0.72) return;
+  app.opened = true;
+  app.openTarget = 1;
+  $("hint").textContent = "";
 }
 
 function hideCaption() {
@@ -2328,6 +2724,7 @@ function clearFocus() {
   app.target = 1;
   document.body.classList.remove("focus-mode");
   updateHint();
+  maybeShowCue();
 }
 
 function photoTarget(card) {
@@ -2336,6 +2733,11 @@ function photoTarget(card) {
     const h = card.heightNorm ?? 0.5;
     const show = app.growth >= h - 0.04 ? 0.55 : 0.001;
     return { position: card.treePos, scale: show, opacity: 0 };
+  }
+  if (app.mode === "gift") {
+    // 盒子成形时照片让位：边缩边淡，把画面完整交给盒子
+    const keep = Math.max(0, 1 - app.box * 2.4);
+    return { position: card.galaxyPos, scale: 1.4 * (0.02 + keep * 0.98), opacity: keep };
   }
   if (app.mode === "focus" && app.focusIndex === card.index) return { position: FOCUS_POS, scale: 3.2, opacity: 1 };
   const dim = app.mode === "focus" ? 0.08 : 1;
@@ -2367,7 +2769,7 @@ function updatePhotos(dt) {
     card.group.rotateZ(card.tilt);
     const focusedCard = app.mode === "focus" && app.focusIndex === card.index;
     card.group.visible = app.mode !== "focus" || focusedCard;
-    card.hit.visible = app.mode !== "tree" ? true : (card.featured && !card.placeholder);
+    card.hit.visible = app.mode === "gift" ? false : (app.mode !== "tree" ? true : (card.featured && !card.placeholder));
     card.frameMesh.renderOrder = focusedCard ? 20 : 10;
     card.photoMesh.renderOrder = focusedCard ? 21 : 11;
     card.frameMaterial.opacity = 0.96 * (target.opacity ?? 1);
@@ -2403,6 +2805,10 @@ function updateTransforms(dt) {
   const transit = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI);
   const spread = 1 - 0.3 * transit;
 
+  // 盒子成形时，树的其他粒子（薄雾/灯泡/光带/晶芒）必须让位，否则一圈杂点围着盒子转
+  const boxRaw = Math.max(0, Math.min(1, (app.box - 0.06) / 0.5));
+  const boxFade = 1 - (boxRaw * boxRaw * (3 - 2 * boxRaw));
+
   const pump = (system, opacity) => {
     if (!system) return;
     const uniforms = system.material.uniforms;
@@ -2416,22 +2822,26 @@ function updateTransforms(dt) {
     // 点火闪光只在散开时给：回收时同款闪光会让画面"收拢瞬间突然变亮"（之前踩过的坑）
     if (uniforms.uFlash) uniforms.uFlash.value = app.mode === "tree" ? 0 : 1;
     if (uniforms.uCamXZ) uniforms.uCamXZ.value.copy(camDir);
+    if (uniforms.uBox) uniforms.uBox.value = app.box;
+    if (uniforms.uOpen) uniforms.uOpen.value = app.open;
+    // 与实体盒体的淡出同一条曲线，粒子亮度正好补上实心消失那一下
+    if (uniforms.uSolid) uniforms.uSolid.value = 1 - Math.min(1, Math.max(0, app.open / 0.38));
   };
 
   const camDir = new THREE.Vector3(cameraPosition.x, 0, cameraPosition.z).normalize();
 
-  pump(hazeSystem, focusDim * 0.9);
+  pump(hazeSystem, focusDim * 0.9 * boxFade);
   pump(particleSystem, focusDim);
-  pump(bulbSystem, focusDim);
-  pump(garlandSystem, focusDim);
-  pump(sparkleSystem, focusDim * 0.95);
+  pump(bulbSystem, focusDim * boxFade);
+  pump(garlandSystem, focusDim * boxFade);
+  pump(sparkleSystem, focusDim * 0.95 * boxFade);
   // 针叶线段：单独 pump（uniforms 结构相同，缺 uCamXZ/uPixelRatio 等，做兼容处理）
   if (needleSystem) {
     const un = needleSystem.material.uniforms;
     un.uTime.value = time;
     un.uProgress.value = progress;
     un.uGrowth.value = app.growth;
-    un.uOpacity.value = focusDim * spread;
+    un.uOpacity.value = focusDim * spread * boxFade;
     un.uBack.value = app.mode === "tree" ? 0 : 1;
   }
 
@@ -2493,7 +2903,34 @@ function updateTransforms(dt) {
   if (bloomPass) {
     const transition = Math.sin(Math.min(1, Math.max(0, progress)) * Math.PI); // 0 两端 → 1 中间
     // 过渡期只轻压 bloom：光浪靠粒子各自的闪光做"点状高光"，不需要整体过曝
-    bloomPass.strength = 0.42 * (1 - 0.24 * transition);
+    // 盒子态再压一档：几万颗粒子挤在 5 米见方，bloom 不降会把棱线糊成一团光
+    bloomPass.strength = 0.42 * (1 - 0.24 * transition) * (1 - 0.22 * app.box);
+  }
+
+  // 实体盒体/丝带：粒子成形到一半时浮出（此前粒子还在飞，实体先出现会很怪）。
+  // 开箱时盒盖按粒子同一套曲线抬起、侧翻，盒身稍晚淡出 —— 否则会出现
+  // "粒子盖飞了、实体盒还完整扣着"的穿帮
+  if (giftBoxGroup && giftBodyMat) {
+    const solid = Math.min(1, Math.max(0, (app.box - 0.45) / 0.55));
+    const lidT = Math.min(1, Math.max(0, app.open / 0.5));
+    const lidK = Math.pow(lidT, 1.7);
+    // 实体必须退得比粒子早：粒子在 0.1~0.7 之间炸开，实体要是拖到 0.6 还在，
+    // 就成了"盒子好端端立着，往外漏沙子"。让它在粒子明显飞出去之前先化掉
+    const bodyFade = 1 - Math.min(1, app.open / 0.38);
+    const lidFade = 1 - Math.min(1, app.open / 0.28);
+    giftBoxGroup.visible = solid > 0.002;
+    giftBodyMat.opacity = 0.92 * solid * bodyFade;
+    if (giftLidMat) giftLidMat.opacity = 0.92 * solid * lidFade;
+    if (giftLid) {
+      giftLid.visible = lidFade > 0.002;
+      // 抬升量收在 5.2：9.5 会把盖子顶到标题上，一块深色板压在 MERRY CHRISTMAS 前面很难看
+      giftLid.position.y = BOX.y + BOX.h / 2 - LID_H / 2 - 0.006 + lidK * 5.2;
+      giftLid.rotation.set(-0.5 * lidK, 0, 0.34 * lidK);
+    }
+    if (giftRibbonMat) giftRibbonMat.opacity = 0.62 * solid * bodyFade;
+    if (giftLidRibbonMat) giftLidRibbonMat.opacity = 0.62 * solid * lidFade;
+    // 出现时轻微放大一下，像盒子被"托"起来
+    giftBoxGroup.scale.setScalar(0.93 + 0.07 * solid);
   }
 }
 
@@ -2512,6 +2949,10 @@ function updateSnow(dt) {
   snowSystem.geometry.attributes.position.needsUpdate = true;
 
   if (bokehGroup) {
+    // 盒子态要把背景大光斑收掉：它们本来是树的氛围，这时候只会显得画面脏。
+    // 星云/看照片态也压一半，否则会在颗粒背景上糊出一团团灰斑
+    const calm = app.mode === "galaxy" || app.mode === "focus" || app.mode === "gift" ? 0.5 : 1;
+    const bokehDim = (1 - Math.min(1, app.box * 1.7)) * calm;
     bokehGroup.children.forEach(sprite => {
       sprite.position.y -= sprite.userData.speed * dt;
       sprite.position.x += Math.sin(app.time * 0.18 + sprite.userData.phase) * dt * 0.16;
@@ -2520,6 +2961,7 @@ function updateSnow(dt) {
         sprite.position.x = (Math.random() - 0.5) * 48;
         sprite.position.z = -6.0 + Math.random() * 12;
       }
+      sprite.material.opacity = sprite.userData.alpha * bokehDim;
     });
   }
 }
@@ -2539,6 +2981,17 @@ function updateCamera(dt) {
       radius * Math.sin(phi) * Math.cos(cameraOrbit.theta)
     );
     targetLook.set(0, 3.6, 0);
+  } else if (app.mode === "gift") {
+    // 必须推近：竖屏 aspect 0.46 + fov 58，相机在 28 处横向只有约 14 个单位可见，
+    // 5.6 宽的盒子只占四成，看着像远处一个小方块
+    const radius = camera.aspect > 1.15 ? 13 : 15;
+    const phi = Math.min(1.38, Math.max(1.02, cameraOrbit.phi));
+    targetPos.set(
+      radius * Math.sin(phi) * Math.sin(cameraOrbit.theta),
+      radius * Math.cos(phi) + 3.6,
+      radius * Math.sin(phi) * Math.cos(cameraOrbit.theta)
+    );
+    targetLook.set(0, 3.55, 0);
   } else {
     const wide = camera.aspect > 1.15;
     const radius = camera.aspect > 1.15 ? 27 : 29;
@@ -2560,6 +3013,11 @@ function updateCamera(dt) {
 
 function updateOrbit(dt) {
   if (app.mode === "focus") return;
+  if (app.mode === "gift") {
+    // 盒子要让人"看清并点中"，自动旋转放得很慢
+    cameraOrbit.theta += dt * 0.016;
+    return;
+  }
   if (app.mode === "galaxy" && hand.active) {
     cameraOrbit.theta += ((0.7 + (hand.x - 0.5) * 2.6) - cameraOrbit.theta) * Math.min(1, dt * 3.5);
     cameraOrbit.phi += ((1.15 - (hand.y - 0.5) * 0.7) - cameraOrbit.phi) * Math.min(1, dt * 3.5);
@@ -2621,6 +3079,23 @@ function loop(now) {
     }
   }
 
+  // 两段进度改成固定时长线性推进：指数趋近到最后几秒会越来越慢，
+  // "盒子已经空了但动画还在磨"是观感上最难受的部分。曲率交给着色器做
+  app.box = Math.min(app.boxTarget, app.box + dt / 2.6);
+  app.open = Math.min(app.openTarget, app.open + dt / 3.2);
+
+  if (app.mode === "gift" && app.box >= 0.96 && !giftHintShown) {
+    // 盒子真正成形后才提示可点：过早提示会让人去点一团还没成型的粒子
+    giftHintShown = true;
+    updateHint();
+  }
+  // 打开到六成、粒子已经散得差不多时，才浮出那句把视线交给现实的话
+  if (app.opened && app.open > 0.62 && !finaleShown) {
+    finaleShown = true;
+    const finale = $("finale");
+    if (finale) finale.classList.add("show");
+  }
+
   // 开场动画驱动树点亮（生长），结束后 app.growth 保持 1
   if (!introDone) {
     updateIntro(dt);
@@ -2654,6 +3129,8 @@ function loop(now) {
 }
 
 function bindUI() {
+  const cue = $("giftCue");
+  if (cue) cue.addEventListener("click", enterGift);
   $("closeShot").addEventListener("click", () => $("shotModal").classList.add("hidden"));
   $("saveBtn").addEventListener("click", takeShot);
   $("shareBtn").addEventListener("click", sharePage);
@@ -2706,7 +3183,7 @@ function bindPointer() {
     pointer.ty = (event.clientY / window.innerHeight - 0.5) * 2;
     if (!down || !introDone) return;
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) dragged = true;
-    if (dragged && app.mode === "galaxy") {
+    if (dragged && (app.mode === "galaxy" || app.mode === "gift")) {
       cameraOrbit.theta -= (event.clientX - lastX) * 0.006;
       cameraOrbit.phi = Math.min(1.55, Math.max(0.75, cameraOrbit.phi - (event.clientY - lastY) * 0.004));
       lastX = event.clientX;
@@ -2735,6 +3212,11 @@ function bindPointer() {
       -(event.clientY / window.innerHeight) * 2 + 1
     );
     raycaster.setFromCamera(pointerNDC, camera);
+    // 礼物盒：点中盒子就开箱，点空白不做任何事（绝不能退回树，那会让盒子凭空消失）
+    if (app.mode === "gift") {
+      if (raycaster.ray.intersectsBox(BOX_BOUNDS)) openGift();
+      return;
+    }
     const hits = app.mode === "tree" ? [] : raycaster.intersectObjects(photoSystem.hitMeshes, false);
     if (hits.length) {
       const index = hits[0].object.userData.index;
@@ -3114,4 +3596,9 @@ await loadGift();
 try { buildAll(); } catch (error) { const loader = document.getElementById('loader'); loader.querySelector('p').textContent = '浏览器不支持 WebGL，换一个浏览器试试'; console.error(error); }
 updateHint();
 setDebug("—");
-if (DEMO && !QUERY.get("state") && QUERY.get("progress") === null) startDemo();
+if (DEMO && !QUERY.get("state") && QUERY.get("progress") === null && !QUERY.get("gift")) startDemo();
+// 调试钩子：只在 ?debug=1 时挂出去，正常访问完全不存在
+if (QUERY.get("debug") === "1") {
+  window.__gift = { app, focusPhoto, enterGift, openGift, maybeShowCue, photoSystem, camera, BOX_BOUNDS,
+    rag: new THREE.Raycaster(), getMode: () => app.mode };
+}

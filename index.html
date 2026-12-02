@@ -53,6 +53,8 @@
     text-shadow: 0 0 22px rgba(150,200,240,0.4);
     white-space: nowrap; text-transform: uppercase;
   }
+  /* 礼物入口出现时收起操作提示：底部只留一句祝福和一个入口，不然字会压在一起 */
+  body.cue-mode .hint { opacity: 0; }
   .verse {
     position: fixed; left: 50%; bottom: calc(64px + var(--safe-b)); z-index: 4;
     margin: 0; transform: translateX(-50%);
@@ -66,7 +68,12 @@
     opacity: 0; transition: opacity 1.6s ease;
   }
   .verse.on { opacity: 1; }
-  body.focus-mode .verse, body.galaxy-mode .verse { opacity: 0; }
+  body.focus-mode .verse, body.galaxy-mode .verse, body.gift-mode .verse { opacity: 0; }
+  /* 最后一幕要干净：这几个入口留给创作的人看，不该出现在拆礼物的人眼前 */
+  body.gift-mode .dock, body.gift-mode .actions {
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity 1.2s ease, visibility 1.2s;
+  }
   .code-layer {
     position: fixed; left: 22px; top: 12vh; z-index: 3; margin: 0;
     width: 300px; pointer-events: none;
@@ -171,6 +178,51 @@
     font-size: 12px; letter-spacing: 0.06em; transition: opacity 0.3s, transform 0.3s;
   }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* 看完全部照片后浮出的礼物入口 —— 唯一的暖色，用来把视线勾过去 */
+  #giftCue {
+    position: fixed; left: 50%; bottom: calc(120px + var(--safe-b)); z-index: 7;
+    transform: translateX(-50%);
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 11px 22px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(244,208,137,0.36);
+    background: rgba(10,12,20,0.62); backdrop-filter: blur(12px);
+    color: #f2d79c; font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif;
+    font-size: 12px; letter-spacing: 0.18em; text-indent: 0.18em; white-space: nowrap;
+    transition: opacity 0.9s ease, border-color 0.3s, background 0.3s;
+    animation: cueBreathe 3.4s ease-in-out infinite;
+  }
+  #giftCue.hidden { display: none; }
+  #giftCue:hover { border-color: rgba(244,208,137,0.72); background: rgba(244,208,137,0.1); }
+  #giftCue .cue-arrow { animation: cueArrow 1.8s ease-in-out infinite; }
+  @keyframes cueBreathe {
+    0%, 100% { box-shadow: 0 0 0 rgba(244,208,137,0); }
+    50% { box-shadow: 0 0 24px rgba(244,208,137,0.18); }
+  }
+  @keyframes cueArrow {
+    0%, 100% { transform: translateX(0); opacity: 0.6; }
+    50% { transform: translateX(4px); opacity: 1; }
+  }
+
+  /* 尾声：盒子开尽，屏幕上什么都不剩，只剩这句话把视线交回现实 */
+  #finale {
+    position: fixed; inset: 0; z-index: 6; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; opacity: 0; transition: opacity 2.4s ease;
+  }
+  #finale.show { opacity: 1; }
+  #finale p { margin: 0; text-align: center; }
+  #finale .f1 {
+    font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif;
+    font-size: 13px; letter-spacing: 0.34em; text-indent: 0.34em;
+    color: rgba(226,238,252,0.62); text-shadow: 0 2px 18px rgba(0,0,0,0.9);
+  }
+  #finale .f2 {
+    font-family: Georgia, "Songti SC", "STSong", serif;
+    font-size: 21px; letter-spacing: 0.44em; text-indent: 0.44em;
+    color: #f2d79c;
+    text-shadow: 0 0 28px rgba(242,215,156,0.34), 0 2px 18px rgba(0,0,0,0.9);
+  }
   #loader {
     position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; gap: 18px;
     background: radial-gradient(80% 70% at 50% 40%, #0b0d16, #04050a 75%);
@@ -275,6 +327,16 @@
 </div>
 
 <div id="toast"></div>
+
+<button id="giftCue" class="hidden" type="button">
+  <span>还有一份礼物</span>
+  <span class="cue-arrow">→</span>
+</button>
+
+<div id="finale">
+  <p class="f1">礼物不在这里</p>
+  <p class="f2">抬头看看</p>
+</div>
 
 
 <div id="loader">
