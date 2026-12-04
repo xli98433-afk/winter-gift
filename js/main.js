@@ -2638,8 +2638,9 @@ function applyQueryState() {
     app.target = 1;
     if (requested === "focus") {
       const total = photoSystem.cards.length;
-      app.focusIndex = Math.min(total - 1, Math.max(0, Number(QUERY.get("photo") || 0)));
+      app.focusIndex = Math.min(total - 1, Math.max(0, Number.parseInt(QUERY.get("photo"), 10) || 0));
       app.focusAmount = 1;
+      markSeen(app.focusIndex);
       if (CAPTIONS[app.focusIndex]) activateCaption(app.focusIndex, true);
       else hideCaption();
     }
@@ -2671,10 +2672,7 @@ function applyQueryState() {
       app.open = app.openTarget;
       app.opened = app.openTarget > 0;
       $("hint").textContent = "";
-      if (app.open >= FINALE_AT) {
-        finaleShown = true;
-        $("finale").classList.add("show");
-      }
+      if (app.open >= FINALE_AT) showFinale();
     }
     snapScene();
   }
@@ -2748,10 +2746,15 @@ function setMode(mode) {
 
 function updateHint() {
   const gestures = !!camStream;
+  const total = app.mode === "focus" ? photoSystem.cards.length : 0;
+  const progress = $("photoProgress");
+  progress.hidden = total <= 1;
+  const count = total > 1 ? "已看 " + app.seen.size + " / " + total : "";
+  if (progress.textContent !== count) progress.textContent = count;
   let text = "";
   if (app.mode === "focus") {
     const back = gestures ? "捏合或点击返回" : "点击返回";
-    text = photoSystem.cards.length > 1 ? "右滑下一张 · 左滑上一张 · " + back : back;
+    text = total > 1 ? "右滑下一张 · 左滑上一张 · " + back : back;
   }
   else if (app.mode === "gift") {
     if (app.opened) text = "";
@@ -2767,20 +2770,20 @@ function focusPhoto(index) {
   const total = photoSystem ? photoSystem.cards.length : COUNT.photos;
   if (index < 0 || index >= total) return;
   app.focusIndex = index;
+  markSeen(index);
   setMode("focus");
   app.mode = "focus";
   if (CAPTIONS[index]) activateCaption(index, false);
   else hideCaption();
   updateHint();
-  markSeen(index);
 }
 
 // ---- 第三幕：看完照片后的礼物盒 ----
 function markSeen(index) {
-  if (app.giftReady || DEMO) return;
+  if (app.giftReady) return;
   app.seen.add(index);
   const total = photoSystem ? photoSystem.cards.length : COUNT.photos;
-  if (app.seen.size < total) return;
+  if (DEMO || app.seen.size < total) return;
   app.giftReady = true;
   // 等这张照片被看几秒再浮出入口，否则字一冒出来就把她注意力抢走了
   setTimeout(maybeShowCue, 2200);
@@ -2810,6 +2813,12 @@ function openGift() {
   app.opened = true;
   app.openTarget = 1;
   $("hint").textContent = "";
+}
+
+function showFinale() {
+  finaleShown = true;
+  document.body.classList.add("finale-mode");
+  $("finale").classList.add("show");
 }
 
 function hideCaption() {
@@ -3188,9 +3197,7 @@ function loop(now) {
   }
   // Leave a beat after the box dissolves before showing the final line.
   if (app.opened && app.open >= FINALE_AT && !finaleShown) {
-    finaleShown = true;
-    const finale = $("finale");
-    if (finale) finale.classList.add("show");
+    showFinale();
   }
 
   // 开场动画驱动树点亮（生长），结束后 app.growth 保持 1

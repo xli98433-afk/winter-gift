@@ -29,7 +29,7 @@
     font-family: Georgia, "Times New Roman", "Songti SC", "STSong", serif;
     -webkit-tap-highlight-color: transparent;
   }
-  #stage { position: fixed; inset: 0; cursor: grab; }
+  #stage { position: fixed; inset: 0; cursor: grab; transition: opacity 1.8s ease; }
   #stage:active { cursor: grabbing; }
   #stage canvas { display: block; touch-action: none; }
   .top-shade {
@@ -46,6 +46,7 @@
     position: fixed; top: calc(18px + var(--safe-t)); left: 0; right: 0;
     z-index: 4; display: flex; flex-direction: column; align-items: center;
     pointer-events: none; text-align: center;
+    transition: opacity 1.5s ease;
   }
   .topbar h1 {
     margin: 0; font-weight: 300; font-size: clamp(10px, 2.6vw, 13px);
@@ -122,7 +123,8 @@
     opacity: 0; visibility: hidden; pointer-events: none;
   }
   .message-line, #createBtn { transition: opacity 0.45s, visibility 0.45s; }
-  body.demo .dock, body.demo .actions, body.demo .hint, body.demo #createBtn, body.demo .message-line {
+  body.demo .dock, body.demo .actions, body.demo .hint, body.demo #createBtn, body.demo .message-line,
+  body.demo #photoProgress {
     opacity: 0; visibility: hidden; pointer-events: none;
   }
   .hint {
@@ -131,6 +133,14 @@
     font-size: 10px; letter-spacing: 0.14em; white-space: nowrap;
     color: rgba(247,241,227,0.56); text-shadow: 0 1px 10px rgba(0,0,0,0.95), 0 0 24px rgba(0,0,0,0.7);
     transition: opacity 0.4s;
+  }
+  #photoProgress {
+    position: fixed; left: 50%; bottom: calc(93px + var(--safe-b));
+    margin: 0; transform: translateX(-50%); white-space: nowrap;
+    color: rgba(226,238,252,0.64);
+    font: 11px/1.4 ui-sans-serif, system-ui, "PingFang SC", sans-serif;
+    font-variant-numeric: tabular-nums; letter-spacing: 0.1em;
+    text-shadow: 0 1px 9px #000;
   }
   .debug {
     position: fixed; left: 14px; top: calc(64px + var(--safe-t)); z-index: 6;
@@ -211,6 +221,8 @@
     gap: 16px; opacity: 0; transition: opacity 2.4s ease;
   }
   #finale.show { opacity: 1; }
+  body.finale-mode .topbar, body.finale-mode .code-layer { opacity: 0; }
+  body.finale-mode #stage { opacity: 0.15; }
   #finale p { margin: 0; text-align: center; }
   #finale .f1 {
     font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif;
@@ -311,6 +323,7 @@
   <p id="messageLine" class="message-line"></p>
   <p id="signature" class="signature"></p>
   <p id="hint" class="hint">张开手掌散开 · 握拳收回</p>
+  <p id="photoProgress" role="status" hidden></p>
   <p id="verse" class="verse">Merry Christmas</p>
 </header>
 
