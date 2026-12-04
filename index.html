@@ -217,19 +217,14 @@
   /* 尾声：盒子开尽，屏幕上什么都不剩，只剩这句话把视线交回现实 */
   #finale {
     position: fixed; inset: 0; z-index: 6; pointer-events: none;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 16px; opacity: 0; transition: opacity 2.4s ease;
+    display: grid; place-items: center;
+    opacity: 0; transition: opacity 2.4s ease;
   }
   #finale.show { opacity: 1; }
   body.finale-mode .topbar, body.finale-mode .code-layer { opacity: 0; }
   body.finale-mode #stage { opacity: 0.15; }
-  #finale p { margin: 0; text-align: center; }
-  #finale .f1 {
-    font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif;
-    font-size: 13px; letter-spacing: 0.34em; text-indent: 0.34em;
-    color: rgba(226,238,252,0.62); text-shadow: 0 2px 18px rgba(0,0,0,0.9);
-  }
-  #finale .f2 {
+  #finale p {
+    margin: 0; text-align: center;
     font-family: Georgia, "Songti SC", "STSong", serif;
     font-size: 21px; letter-spacing: 0.44em; text-indent: 0.44em;
     color: #f2d79c;
@@ -347,8 +342,7 @@
 </button>
 
 <div id="finale">
-  <p class="f1">礼物不在这里</p>
-  <p class="f2">抬头看看 笨蛋</p>
+  <p>抬头看看 笨蛋</p>
 </div>
 
 
