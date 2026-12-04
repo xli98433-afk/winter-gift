@@ -248,6 +248,7 @@ const POINT_VERT = `
   uniform float uFacing;
   uniform float uBox;    // 0 = 星云, 1 = 盒子成形
   uniform float uOpen;   // 0 = 盒盖闭合, 1 = 完全散尽
+  uniform vec4 uLidPose; // lift, X rotation, Z rotation, pivot height
   uniform float uSolid;  // 实体盒体不透明度（1 = 实心还在，0 = 已化掉）
 
   varying vec3 vColor;
@@ -300,32 +301,26 @@ const POINT_VERT = `
         sin(aPhase * 41.77 + 0.4),
         sin(aPhase * 13.93 + 2.9)
       ) + vec3(0.0001));
-      // Let the knot loosen before the lid follows.
-      float lidT = clamp((ot - 0.14) / 0.42, 0.0, 1.0);
-      float lidK = pow(lidT, 1.7);
-      float bodyT = clamp((ot - 0.1) / 0.6, 0.0, 1.0);
-      // 平方缓动：前段几乎不动，攒到后半段才真正炸开。
-      // 用 ease-out 会让盒子在 0.3 秒内就散成一团星尘，看不到"盒子空了"那一下
+      vec3 relative = aBox - vec3(0.0, uLidPose.w, 0.0);
+      vec3 rotated = relative;
+      float cz = cos(uLidPose.z), sz = sin(uLidPose.z);
+      float cx = cos(uLidPose.y), sx = sin(uLidPose.y);
+      rotated.xy = mat2(cz, sz, -sz, cz) * rotated.xy;
+      rotated.yz = mat2(cx, sx, -sx, cx) * rotated.yz;
+      pos += lid * (rotated - relative + vec3(0.0, uLidPose.x, 0.0));
+
+      float bodyT = clamp((ot - 0.28) / 0.55, 0.0, 1.0);
+      float lidT = clamp((ot - 0.34) / 0.49, 0.0, 1.0);
       float bodyK = bodyT * bodyT;
-      // 棱线是盒子的"骨架"，让它比盒面更晚散：盒子会像是先裂开再解体，
-      // 而不是一瞬间糊成一团看不出形状的星尘
+      float lidK = lidT * lidT;
       float jitterScale = aEdge > 0.75 ? 0.22 : 1.0;
-      // 盖面粒子的抬升量要和实体盖子对齐（原来 9.5 会飞到实体盖子上面，
-      // 画面上变成"飞碟 + 下面还有个盖子"）
       pos += dir * mix(bodyK * 5.5, lidK * 1.8, lid);
-      // 随机位移要等盒子先"撑大"之后才起作用：一上来就雾化会让方形在两三帧内变成一团圆云
-      pos += jitter * mix(bodyK * bodyK * 5.0 * jitterScale, lidK * 1.5, lid);
-      pos.y += lid * lidK * 5.4;
+      pos += jitter * mix(bodyK * bodyK * 5.0 * jitterScale, lidK * 2.4, lid);
       pos.y -= (1.0 - lid) * bodyK * 1.8;
-      // 缎带上的粒子比盒面更早、更垂直地"被抽走" —— 几万颗一起炸开时，
-      // 只有这一小撮先往上飘，才能在画面里读出一道银色的上升带
-      float rib = step(0.25, aEdge) * (1.0 - step(0.75, aEdge));
-      pos.y += rib * pow(clamp((ot - 0.04) / 0.7, 0.0, 1.0), 1.4) * 7.0 * (0.55 + 0.75 * aBright);
-      pos.xz += rib * dir.xz * pow(clamp((ot - 0.04) / 0.7, 0.0, 1.0), 1.6) * 1.6;
     }
 
-    // 打开瞬间的一记闷响式闪光（很短，只亮一下就散）
-    float burst = exp(-pow((ot - 0.055) / 0.075, 2.0)) * 0.85 * bt;
+    float restingFrost = 0.49 * (1.0 - smoothstep(0.0, 0.27, ot));
+    float burst = (restingFrost + exp(-pow((ot - 0.46) / 0.085, 2.0)) * 0.24) * bt;
 #endif
 
     // 点火闪光：粒子离枝的瞬间亮一下，配合错峰延迟形成自下而上扫过的光浪
@@ -380,7 +375,7 @@ const POINT_VERT = `
     vAlpha = vAlpha * (1.0 - bt) + (boxLight + burst) * tw * uOpacity * bt;
     // 打开后整盒淡出，最后只剩干净的夜空。
     // 晚一点才开始淡：先让粒子飞出去被看见，飞远了自然就暗了，比一边飞一边消失更像"散开"
-    vAlpha *= 1.0 - smoothstep(0.45, 0.95, ot);
+    vAlpha *= 1.0 - smoothstep(0.53, 0.92, ot);
 #endif
   }
 `;
@@ -426,6 +421,7 @@ function makePointMaterial(overrides = {}, defines = null) {
       uBox: { value: 0 },
       uOpen: { value: 0 },
       uSolid: { value: 1 },
+      uLidPose: { value: new THREE.Vector4() },
       uCamXZ: { value: new THREE.Vector3(0, 0, 1) },
       uFacing: { value: 0 }
     }, overrides),
@@ -1256,7 +1252,7 @@ const BOX_SEAM = BOX_TOP - LID_H;
 const BOX_BOTTOM = BOX_TOP - BOX.h;
 
 let giftBoxGroup, giftBody, giftLid;
-const ribbonPieces = [];
+const FINALE_AT = 0.90;
 const BOW_LOOPS = [-1, 1].map(side => {
   const shape = [
     [0.04, 0.19, 0], [0.45, 0.52, -0.10], [1.03, 0.61, -0.04],
@@ -1389,29 +1385,36 @@ function ribbonGeometry(curve, across, width, taper = 0) {
   return geometry;
 }
 
-function wrapCurve(normal, radius) {
+function wrapCurves(normal, radius) {
   const point = (distance, y) => new THREE.Vector3(normal.x * distance, y, normal.z * distance);
   const body = radius - BOX_LIP + 0.012;
   const outer = radius + 0.016;
   const bend = 0.12;
-  const curve = new THREE.CurvePath();
   const bottom = point(body, BOX_BOTTOM + 0.08);
   const seam = point(body, BOX_SEAM - 0.23);
+  const control = point(outer, BOX_SEAM - 0.08);
   const lid = point(outer, BOX_SEAM + 0.11);
   const shoulder = point(outer, BOX_TOP - bend);
   const top = point(outer - bend, BOX_TOP + 0.018);
-  curve.add(new THREE.LineCurve3(bottom, seam));
-  curve.add(new THREE.QuadraticBezierCurve3(seam, point(outer, BOX_SEAM - 0.08), lid));
-  curve.add(new THREE.LineCurve3(lid, shoulder));
-  curve.add(new THREE.QuadraticBezierCurve3(shoulder, point(outer, BOX_TOP + 0.018), top));
-  curve.add(new THREE.LineCurve3(top, point(0, BOX_TOP + 0.018)));
-  return curve;
+
+  // Split the same curve at the lid seam so the two sections meet when closed.
+  const lowerControl = seam.clone().lerp(control, 0.7);
+  const upperControl = control.clone().lerp(lid, 0.7);
+  const join = lowerControl.clone().lerp(upperControl, 0.7);
+  const bodyCurve = new THREE.CurvePath();
+  bodyCurve.add(new THREE.LineCurve3(bottom, seam));
+  bodyCurve.add(new THREE.QuadraticBezierCurve3(seam, lowerControl, join));
+  const lidCurve = new THREE.CurvePath();
+  lidCurve.add(new THREE.QuadraticBezierCurve3(join, upperControl, lid));
+  lidCurve.add(new THREE.LineCurve3(lid, shoulder));
+  lidCurve.add(new THREE.QuadraticBezierCurve3(shoulder, point(outer, BOX_TOP + 0.018), top));
+  lidCurve.add(new THREE.LineCurve3(top, point(0, BOX_TOP + 0.018)));
+  return [bodyCurve, lidCurve];
 }
 
 function buildGiftBox() {
   giftBoxGroup = new THREE.Group();
   giftBoxGroup.visible = false;
-  ribbonPieces.length = 0;
 
   const bodyHeight = BOX.h - LID_H + 0.07;
   giftBody = makeGiftShell(BOX.w - 2 * BOX_LIP, bodyHeight, BOX.d - 2 * BOX_LIP);
@@ -1424,33 +1427,23 @@ function buildGiftBox() {
     map: makeRibbonTexture(), side: THREE.DoubleSide, transparent: true, opacity: 0,
     depthWrite: false, toneMapped: false, forceSinglePass: true
   });
-  const addRibbon = (geometry, normal, side, delay, order = 1) => {
-    geometry.computeBoundingBox();
-    const pivot = geometry.boundingBox.getCenter(new THREE.Vector3());
-    geometry.translate(-pivot.x, -pivot.y, -pivot.z);
+  const addRibbon = (parent, geometry, order) => {
+    geometry.translate(0, -parent.position.y, 0);
     const mesh = new THREE.Mesh(geometry, ribbonMaterial.clone());
-    mesh.position.copy(pivot);
     mesh.renderOrder = order;
-    const wrapsBox = normal.y === 0;
-    const vertices = geometry.getAttribute("position");
-    if (wrapsBox) vertices.setUsage(THREE.DynamicDrawUsage);
-    mesh.userData.ribbon = {
-      basePos: pivot, normal, side, delay,
-      restVertices: wrapsBox ? vertices.array.slice() : null
-    };
-    if (wrapsBox) mesh.frustumCulled = false;
-    giftBoxGroup.add(mesh);
-    ribbonPieces.push(mesh);
+    parent.add(mesh);
+  };
+  const addWrap = (normal, radius, across, order) => {
+    const [bodyCurve, lidCurve] = wrapCurves(normal, radius);
+    addRibbon(giftBody, ribbonGeometry(bodyCurve, across, BOX.ribbon), order);
+    addRibbon(giftLid, ribbonGeometry(lidCurve, across, BOX.ribbon), order);
   };
 
-  const up = new THREE.Vector3(0, 1, 0);
   const bowWidth = new THREE.Vector3(-0.18, 0.23, 1).normalize();
   [-1, 1].forEach((side, i) => {
-    const front = new THREE.Vector3(0, 0, side);
-    const flank = new THREE.Vector3(side, 0, 0);
-    addRibbon(ribbonGeometry(wrapCurve(front, BOX.d / 2), new THREE.Vector3(1, 0, 0), BOX.ribbon), front, side, 0.045, 2);
-    addRibbon(ribbonGeometry(wrapCurve(flank, BOX.w / 2), new THREE.Vector3(0, 0, 1), BOX.ribbon), flank, -side, 0.07);
-    addRibbon(ribbonGeometry(BOW_LOOPS[i], bowWidth, 0.35, 0.56), up, side, 0.0, 4);
+    addWrap(new THREE.Vector3(0, 0, side), BOX.d / 2, new THREE.Vector3(1, 0, 0), 2);
+    addWrap(new THREE.Vector3(side, 0, 0), BOX.w / 2, new THREE.Vector3(0, 0, 1), 1);
+    addRibbon(giftLid, ribbonGeometry(BOW_LOOPS[i], bowWidth, 0.35, 0.56), 4);
 
     const tail = new THREE.CatmullRomCurve3([
       new THREE.Vector3(side * 0.06, BOX_TOP + 0.19, 0.04),
@@ -1458,14 +1451,14 @@ function buildGiftBox() {
       new THREE.Vector3(side * 0.67, BOX_TOP + 0.06, 0.84),
       new THREE.Vector3(side * 0.86, BOX_TOP + 0.05, 1.08)
     ]);
-    addRibbon(ribbonGeometry(tail, new THREE.Vector3(1, 0, -side * 0.45).normalize(), 0.29, 0.14), up, side, 0.03, 3);
+    addRibbon(giftLid, ribbonGeometry(tail, new THREE.Vector3(1, 0, -side * 0.45).normalize(), 0.29, 0.14), 3);
   });
 
   const knot = new THREE.SphereGeometry(1, 20, 12);
   knot.scale(0.20, 0.135, 0.23);
   knot.rotateY(-0.2);
   knot.translate(0, BOX_TOP + 0.19, 0);
-  addRibbon(knot, up, 0.35, 0.015, 5);
+  addRibbon(giftLid, knot, 5);
   scene.add(giftBoxGroup);
 }
 
@@ -2678,7 +2671,7 @@ function applyQueryState() {
       app.open = app.openTarget;
       app.opened = app.openTarget > 0;
       $("hint").textContent = "";
-      if (app.open > 0.62) {
+      if (app.open >= FINALE_AT) {
         finaleShown = true;
         $("finale").classList.add("show");
       }
@@ -2917,6 +2910,12 @@ function updateTransforms(dt) {
   const boxRaw = Math.max(0, Math.min(1, (app.box - 0.06) / 0.5));
   const boxFade = 1 - (boxRaw * boxRaw * (3 - 2 * boxRaw));
 
+  const lidK = smoothstep(0.09, 0.51, app.open);
+  const lidLift = 2.75 * lidK;
+  const lidX = -0.37 * lidK;
+  const lidZ = 0.24 * lidK;
+  const lidPivot = BOX_TOP - LID_H / 2;
+
   const pump = (system, opacity) => {
     if (!system) return;
     const uniforms = system.material.uniforms;
@@ -2933,7 +2932,8 @@ function updateTransforms(dt) {
     if (uniforms.uBox) uniforms.uBox.value = app.box;
     if (uniforms.uOpen) uniforms.uOpen.value = app.open;
     // 与实体盒体的淡出同一条曲线，粒子亮度正好补上实心消失那一下
-    if (uniforms.uSolid) uniforms.uSolid.value = 1 - Math.min(1, Math.max(0, app.open / 0.38));
+    if (uniforms.uSolid) uniforms.uSolid.value = 1 - smoothstep(0.28, 0.57, app.open);
+    if (uniforms.uLidPose) uniforms.uLidPose.value.set(lidLift, lidX, lidZ, lidPivot);
   };
 
   const camDir = new THREE.Vector3(cameraPosition.x, 0, cameraPosition.z).normalize();
@@ -3017,62 +3017,17 @@ function updateTransforms(dt) {
 
   if (giftBoxGroup) {
     const solid = smoothstep(0.45, 1, app.box);
-    const lidT = THREE.MathUtils.clamp((app.open - 0.14) / 0.42, 0, 1);
-    const lidK = Math.pow(lidT, 1.7);
-    const bodyOpacity = solid * (1 - smoothstep(0.14, 0.37, app.open));
-    const lidOpacity = solid * (1 - smoothstep(0.17, 0.40, app.open));
-    giftBoxGroup.visible = solid > 0.002 && app.open < 0.62;
+    const bodyOpacity = solid * (1 - smoothstep(0.28, 0.55, app.open));
+    const lidOpacity = solid * (1 - smoothstep(0.32, 0.58, app.open));
+    giftBoxGroup.visible = solid > 0.002 && app.open < 0.58;
     giftBody.material.uniforms.uOpacity.value = bodyOpacity;
     giftBody.visible = bodyOpacity > 0.002;
     giftLid.material.uniforms.uOpacity.value = lidOpacity;
     giftLid.visible = lidOpacity > 0.002;
-    giftLid.position.y = BOX_TOP - LID_H / 2 + lidK * 5.2;
-    giftLid.rotation.set(-0.5 * lidK, 0, 0.34 * lidK);
-    updateRibbons();
-  }
-}
-
-function updateRibbons() {
-  const appear = smoothstep(0.56, 0.95, app.box);
-  for (let i = 0; i < ribbonPieces.length; i++) {
-    const mesh = ribbonPieces[i];
-    const { basePos, normal, side, delay, restVertices } = mesh.userData.ribbon;
-    const k = THREE.MathUtils.clamp((app.open - delay) / 0.55, 0, 1);
-    const fade = 1 - smoothstep(0.58, 0.96, k);
-    mesh.material.opacity = appear * fade;
-    mesh.visible = mesh.material.opacity > 0.002;
-    if (!mesh.visible || k === 0) continue;
-
-    // The free end leaves the knot first, then tension travels down each side.
-    const flight = smoothstep(restVertices ? 0.34 : 0.08, 1, k);
-    if (restVertices) {
-      const positions = mesh.geometry.getAttribute("position");
-      const uvs = mesh.geometry.getAttribute("uv");
-      for (let j = 0; j < positions.count; j++) {
-        const along = uvs.getY(j);
-        const start = (1 - along) * 0.32;
-        const peel = smoothstep(start, start + 0.30, k);
-        const wave = Math.sin(along * 6.0 - k * 9.0) * flight * 0.37;
-        const lift = peel * (0.14 + along * 0.65);
-        const away = peel * (0.27 + 0.1 * along) + wave;
-        const v = j * 3;
-        positions.setXYZ(j, restVertices[v] + normal.x * away,
-          restVertices[v + 1] + lift + wave * 0.66, restVertices[v + 2] + normal.z * away);
-      }
-      positions.needsUpdate = true;
-    }
-
-    const drift = Math.sin(k * Math.PI * 2 + i) * flight * 0.34;
-    mesh.position.set(
-      basePos.x + side * (1.9 * flight + drift) + normal.x * flight * 0.85,
-      basePos.y + 4.9 * flight,
-      basePos.z + side * 0.65 * flight + normal.z * flight * 0.85
-    );
-    mesh.rotation.set(
-      side * 0.91 * flight + drift * 0.58,
-      side * 1.72 * flight,
-      side * 0.94 * flight + drift * 0.42
-    );
+    giftLid.position.y = lidPivot + lidLift;
+    giftLid.rotation.set(lidX, 0, lidZ);
+    for (const ribbon of giftBody.children) ribbon.material.opacity = bodyOpacity;
+    for (const ribbon of giftLid.children) ribbon.material.opacity = lidOpacity;
   }
 }
 
@@ -3231,8 +3186,8 @@ function loop(now) {
     giftHintShown = true;
     updateHint();
   }
-  // 打开到六成、粒子已经散得差不多时，才浮出那句把视线交给现实的话
-  if (app.opened && app.open > 0.62 && !finaleShown) {
+  // Leave a beat after the box dissolves before showing the final line.
+  if (app.opened && app.open >= FINALE_AT && !finaleShown) {
     finaleShown = true;
     const finale = $("finale");
     if (finale) finale.classList.add("show");
@@ -3746,5 +3701,5 @@ if (DEMO && !QUERY.get("state") && QUERY.get("progress") === null && !QUERY.get(
 if (QUERY.get("debug") === "1") {
   window.__gift = { app, focusPhoto, enterGift, openGift, maybeShowCue, photoSystem, camera, BOX_BOUNDS,
     rag: new THREE.Raycaster(), getMode: () => app.mode,
-    gift: () => ({ group: giftBoxGroup, points: particleSystem, needles: needleSystem, body: giftBody, lid: giftLid, ribbons: ribbonPieces }) };
+    gift: () => ({ group: giftBoxGroup, points: particleSystem, needles: needleSystem, body: giftBody, lid: giftLid }) };
 }
