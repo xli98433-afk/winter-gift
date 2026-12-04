@@ -31,7 +31,7 @@
   }
   #stage { position: fixed; inset: 0; cursor: grab; }
   #stage:active { cursor: grabbing; }
-  #stage canvas { display: block; }
+  #stage canvas { display: block; touch-action: none; }
   .top-shade {
     position: fixed; inset: 0; pointer-events: none; z-index: 3;
     background: linear-gradient(180deg, rgba(3,2,6,0.62) 0%, rgba(3,2,6,0.28) 16%, rgba(3,2,6,0) 30%);
