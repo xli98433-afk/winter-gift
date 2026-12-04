@@ -18,6 +18,7 @@
     --panel: rgba(255, 255, 255, 0.045);
     --line: rgba(244, 208, 137, 0.18);
     --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-t: env(safe-area-inset-top, 0px);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); }
@@ -141,6 +142,37 @@
     .grid { grid-template-columns: repeat(4, 1fr); }
     .fields { grid-template-columns: 1fr 1fr; }
   }
+  .fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+  #draftStatus { color: rgba(247,241,227,0.64); }
+  body:has(#previewDialog[open]) { overflow: hidden; }
+  #previewDialog {
+    --preview-scale: 1;
+    width: max-content; max-width: none; max-height: none; padding: 0;
+    border: 1px solid var(--line); border-radius: 16px;
+    background: #080b12; color: var(--ink); overflow: hidden;
+  }
+  #previewDialog::backdrop { background: rgba(2,2,5,0.86); }
+  .preview-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: 48px; padding: 7px 12px;
+  }
+  .preview-bar h2 { margin: 0; font-size: 13px; font-weight: 400; }
+  .preview-bar .btn { min-height: 36px; padding: 6px 9px; letter-spacing: 0; }
+  .preview-viewport {
+    width: calc(390px * var(--preview-scale)); height: calc(844px * var(--preview-scale));
+    overflow: hidden; background: #000;
+  }
+  .preview-viewport iframe {
+    display: block; width: 390px; height: 844px; border: 0;
+    transform: scale(var(--preview-scale)); transform-origin: top left;
+  }
+  @media (max-width: 639px) {
+    #previewDialog { width: 100%; height: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0; }
+    #previewDialog[open] { display: flex; flex-direction: column; }
+    .preview-bar { padding-top: calc(7px + var(--safe-t)); }
+    .preview-viewport { flex: 1; min-height: 0; width: 100%; height: auto; }
+    .preview-viewport iframe { width: 100%; height: 100%; transform: none; }
+  }
 </style>
 </head>
 <body>
@@ -148,24 +180,25 @@
   <header>
     <h1>为ta做一棵圣诞树</h1>
     <p>上传照片 · 写一句话 · 生成专属链接</p>
+    <p id="draftStatus" role="status">正在读取本机草稿…</p>
   </header>
 
   <section class="panel">
     <h2>给谁的</h2>
-    <div class="fields">
+    <fieldset id="editorFields" class="fields" disabled>
       <label class="field"><span>收件人称呼</span><input id="to" type="text" maxlength="12"></label>
       <label class="field"><span>署名</span><input id="from" type="text" maxlength="16"></label>
       <label class="field"><span>日期</span><input id="date" type="text" maxlength="20" value="2026.12.25"></label>
       <label class="field"><span>一句留言（可选）</span><input id="message" type="text" maxlength="40" placeholder="写一句想说的话"></label>
       <label class="field full"><span>访问码（可选，4–20 位）</span><input id="password" type="text" maxlength="20" placeholder="留空则拿到链接即可打开"></label>
-    </div>
+    </fieldset>
   </section>
 
   <section class="panel">
     <div class="photos-head"><h2 style="margin:0">照片</h2><em id="count">0 / 12</em></div>
     <div id="grid" class="grid"></div>
     <div class="add-row">
-      <button id="addPhotos" class="add-btn">+ 添加照片</button>
+      <button id="addPhotos" class="add-btn" disabled>+ 添加照片</button>
     </div>
     <input id="photoInput" type="file" accept="image/*" multiple hidden>
   </section>
@@ -173,12 +206,22 @@
 
 <div class="actions">
   <div class="wrap2">
-    <button id="previewBtn" class="btn ghost">预览效果</button>
-    <button id="publishBtn" class="btn primary">生成链接</button>
+    <button id="previewBtn" class="btn ghost" disabled>手机预览</button>
+    <button id="publishBtn" class="btn primary" disabled>生成链接</button>
   </div>
 </div>
 
 <div id="toast"></div>
+
+<dialog id="previewDialog" aria-labelledby="previewTitle">
+  <div class="preview-bar">
+    <h2 id="previewTitle">手机预览</h2>
+    <form method="dialog"><button class="btn ghost">返回编辑</button></form>
+  </div>
+  <div class="preview-viewport">
+    <iframe id="previewFrame" title="收件人视角"></iframe>
+  </div>
+</dialog>
 
 <div id="result" class="modal hidden">
   <div class="modal-card">
@@ -186,7 +229,7 @@
     <input id="resultUrl" type="text" readonly>
     <div class="modal-actions">
       <button id="copyBtn" class="btn ghost">复制链接</button>
-      <a id="openBtn" class="btn primary" target="_blank" rel="noopener">打开看看</a>
+      <a id="openBtn" class="btn primary" target="_blank" rel="noopener">打开成品</a>
     </div>
     <div id="qrcode" class="qr"></div>
     <p class="modal-note" id="resultNote"></p>

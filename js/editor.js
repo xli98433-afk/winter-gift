@@ -1,3 +1,5 @@
+import { readDraft, readLocalDraft, saveDraft } from "./drafts.js";
+
 let maxPhotos = 12;
 let maxEdge = 1600;
 const QUALITY = 0.86;
@@ -16,6 +18,10 @@ const countEl = $("count");
 const photoInput = $("photoInput");
 const previewBtn = $("previewBtn");
 const publishBtn = $("publishBtn");
+const addPhotosBtn = $("addPhotos");
+const previewDialog = $("previewDialog");
+const previewFrame = $("previewFrame");
+const draftStatus = $("draftStatus");
 const resultModal = $("result");
 const resultUrl = $("resultUrl");
 const resultNote = $("resultNote");
@@ -23,7 +29,9 @@ const toastEl = $("toast");
 
 let items = [];
 let toastTimer = 0;
-let busy = false;
+let busy = true;
+let draftPending = false;
+let draftSaving = false;
 
 function toast(text) {
   toastEl.textContent = text;
@@ -80,14 +88,14 @@ async function compress(file) {
 }
 
 async function addFiles(files) {
+  if (busy) return;
   const room = maxPhotos - items.length;
   const chosen = Array.from(files).slice(0, Math.max(0, room));
   if (!chosen.length) {
     toast("最多 " + maxPhotos + " 张照片");
     return;
   }
-  busy = true;
-  publishBtn.disabled = true;
+  setBusy(true);
   toast("正在处理照片…");
   for (const file of chosen) {
     if (!file.type.startsWith("image/")) continue;
@@ -98,10 +106,9 @@ async function addFiles(files) {
       toast("有照片格式不支持，请换 JPG/PNG");
     }
   }
-  busy = false;
-  publishBtn.disabled = false;
+  setBusy(false);
   render();
-  saveMeta();
+  saveEditorDraft();
 }
 
 function render() {
@@ -118,7 +125,7 @@ function render() {
     caption.maxLength = 24;
     caption.placeholder = "这张照片想说什么？";
     caption.value = item.caption;
-    caption.addEventListener("input", () => { item.caption = caption.value; saveMeta(); });
+    caption.addEventListener("input", () => { item.caption = caption.value; saveEditorDraft(); });
     const tools = document.createElement("div");
     tools.className = "tools";
     const up = document.createElement("button");
@@ -134,7 +141,7 @@ function render() {
     const remove = document.createElement("button");
     remove.textContent = "×";
     remove.title = "删除";
-    remove.addEventListener("click", () => { items.splice(index, 1); render(); saveMeta(); });
+    remove.addEventListener("click", () => { items.splice(index, 1); render(); saveEditorDraft(); });
     tools.append(up, down, remove);
     card.append(thumb, caption, tools);
     grid.appendChild(card);
@@ -149,70 +156,61 @@ function move(index, delta) {
   items[index] = items[target];
   items[target] = temp;
   render();
-  saveMeta();
+  saveEditorDraft();
 }
 
-function saveMeta() {
-  try {
-    localStorage.setItem("gift-meta", JSON.stringify({
-      to: toInput.value,
-      from: fromInput.value,
-      date: dateInput.value,
-      message: messageInput.value
-    }));
-  } catch (error) {}
+function setBusy(value) {
+  busy = value;
+  for (const button of [addPhotosBtn, previewBtn, publishBtn]) button.disabled = value;
 }
 
-function loadMeta() {
-  try {
-    const meta = JSON.parse(localStorage.getItem("gift-meta") || "null");
-    if (!meta) return;
-    if (meta.to) toInput.value = meta.to;
-    if (meta.from) fromInput.value = meta.from;
-    if (meta.date) dateInput.value = meta.date;
-    if (meta.message) messageInput.value = meta.message;
-  } catch (error) {}
-}
+const EDITOR_DRAFT = "gift-editor";
 
-// ---------- 草稿存储：IndexedDB 优先 ----------
-// localStorage 只有 5MB 且按 UTF-16 双字节计费，3 张 1600px 照片就会 quota 超标，
-// 这正是"只能上传三张"的真凶。IndexedDB 配额是按磁盘百分比给的，几十 MB 毫无压力。
-const DRAFT_DB = "xmas-gift";
-const DRAFT_STORE = "drafts";
-
-function openDraftDb() {
-  return new Promise((resolve, reject) => {
-    if (!window.indexedDB) { reject(new Error("no idb")); return; }
-    const request = indexedDB.open(DRAFT_DB, 1);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(DRAFT_STORE)) request.result.createObjectStore(DRAFT_STORE);
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("idb open failed"));
-  });
-}
-
-async function saveDraft(key, value) {
-  try {
-    const db = await openDraftDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(DRAFT_STORE, "readwrite");
-      tx.objectStore(DRAFT_STORE).put(value, key);
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+async function saveEditorDraft() {
+  draftPending = true;
+  if (draftSaving) return;
+  draftSaving = true;
+  draftStatus.textContent = "正在保存草稿…";
+  // Only one write runs at a time. Changes during that write are saved together.
+  let saved;
+  while (draftPending) {
+    draftPending = false;
+    saved = await saveDraft(EDITOR_DRAFT, {
+      to: toInput.value, from: fromInput.value, date: dateInput.value, message: messageInput.value,
+      photos: items.map(item => item.dataUrl), captions: items.map(item => item.caption),
+      updatedAt: Date.now()
     });
-    db.close();
-    return true;
-  } catch (error) {
-    // 老浏览器/隐私模式兜底：仍然试一次 localStorage，只是容量有限
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-      return true;
-    } catch (fallbackError) {
-      return false;
-    }
   }
+  draftSaving = false;
+  draftStatus.textContent = saved ? "草稿已保存在此浏览器" : "无法保存草稿，请保留此页面";
+}
+
+async function restoreEditor() {
+  const active = await readDraft(EDITOR_DRAFT);
+  const draft = active || {
+    ...await readDraft("gift-draft"),
+    ...readLocalDraft("gift-meta")
+  };
+  for (const [name, input] of Object.entries({ to: toInput, from: fromInput, date: dateInput, message: messageInput })) {
+    if (typeof draft[name] === "string") input.value = draft[name];
+  }
+  if (Array.isArray(draft.photos)) {
+    const captions = Array.isArray(draft.captions) ? draft.captions : [];
+    items = draft.photos.flatMap((dataUrl, index) => {
+      if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) return [];
+      const caption = captions[index];
+      return [{ dataUrl, caption: typeof caption === "string" ? caption : "" }];
+    });
+  }
+  render();
+  $("editorFields").disabled = false;
+  setBusy(false);
+  draftStatus.textContent = active || items.length ? "已恢复本机草稿" : "草稿会自动保存在此浏览器";
+}
+
+function fitPreview() {
+  const scale = Math.min(1, (window.innerWidth - 32) / 390, (window.innerHeight - 80) / 844);
+  previewDialog.style.setProperty("--preview-scale", Math.max(0.1, scale));
 }
 
 function openResult(url, note) {
@@ -248,25 +246,33 @@ async function copyLink() {
 }
 
 async function localPreview() {
+  if (busy) return;
   if (!items.length) {
     toast("先添加至少一张照片");
     return;
   }
-  // 先同步开一个空白页占位：iOS Safari 在 await 之后会认定"用户手势已失效"，弹窗被直接拦掉
-  const win = window.open("", "_blank");
-  const saved = await saveDraft("gift-draft", payload());
+  const { password, ...preview } = payload();
+  setBusy(true);
+  const saved = await saveDraft("gift-draft", { ...preview, updatedAt: Date.now() });
+  setBusy(false);
   if (!saved) {
-    if (win) win.close();
-    toast("预览缓存失败，请直接点「生成链接」");
+    toast("预览缓存失败，请重试");
     return;
   }
-  if (win) win.location.href = "index.html?preview=1";
-  else window.open("index.html?preview=1", "_blank");
+  const url = "index.html?preview=1";
+  if (typeof previewDialog.showModal !== "function") {
+    location.assign(url);
+    return;
+  }
+  fitPreview();
+  previewFrame.src = url;
+  previewDialog.showModal();
 }
 
-async function mockPublish() {
+async function mockPublish(draft) {
   const id = "local-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const saved = await saveDraft("gift:" + id, payload());
+  const { password, og, ...preview } = draft;
+  const saved = await saveDraft("gift:" + id, preview);
   if (!saved) {
     toast("本地演示缓存失败，请直接点「生成链接」");
     return;
@@ -284,7 +290,7 @@ function loadImage(src) {
   });
 }
 
-async function makeOgImage() {
+async function makeOgImage(draft) {
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
   canvas.height = 630;
@@ -294,9 +300,9 @@ async function makeOgImage() {
   background.addColorStop(1, "#05070d");
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!passwordInput.value.trim() && items[0]) {
+  if (!draft.password && draft.photos[0]) {
     try {
-      const image = await loadImage(items[0].dataUrl);
+      const image = await loadImage(draft.photos[0]);
       const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
       const width = image.width * scale;
       const height = image.height * scale;
@@ -320,14 +326,13 @@ async function makeOgImage() {
   try { await document.fonts.load('400 86px "Zhi Mang Xing"', "给"); } catch (error) {}
   ctx.font = '400 86px "Zhi Mang Xing", "KaiTi", serif';
   ctx.fillStyle = "#f7e6bb";
-  const recipient = toInput.value.trim();
-  const centerText = recipient ? "给 " + recipient : (messageInput.value.trim() || "圣诞快乐");
+  const centerText = draft.to ? "给 " + draft.to : (draft.message || "圣诞快乐");
   ctx.fillText(centerText, 600, 300, 1000);
   if ("letterSpacing" in ctx) ctx.letterSpacing = "6px";
   ctx.font = "400 30px Georgia, serif";
   ctx.fillStyle = "rgba(247,241,227,0.72)";
-  ctx.fillText(dateInput.value.trim() || "2026.12.25", 600, 392);
-  const sender = fromInput.value.trim();
+  ctx.fillText(draft.date, 600, 392);
+  const sender = draft.from;
   if (sender) {
     ctx.fillStyle = "rgba(244,208,137,0.66)";
     ctx.font = "400 26px Georgia, serif";
@@ -346,16 +351,19 @@ async function publish() {
     toast("先添加至少一张照片");
     return;
   }
+  if (items.length > maxPhotos) {
+    toast("当前最多发布 " + maxPhotos + " 张照片");
+    return;
+  }
   const accessCode = passwordInput.value.trim();
   if (accessCode && accessCode.length < 4) {
     toast("访问码至少 4 位");
     return;
   }
-  publishBtn.disabled = true;
-  previewBtn.disabled = true;
+  setBusy(true);
   toast("正在生成链接…");
   const data = payload();
-  try { data.og = await makeOgImage(); } catch (error) {}
+  try { data.og = await makeOgImage(data); } catch (error) {}
   const body = JSON.stringify(data);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
@@ -367,39 +375,39 @@ async function publish() {
       signal: controller.signal
     });
     if (!response.ok) throw new Error("HTTP " + response.status);
-    const data = await response.json();
-    if (!data || !data.id) throw new Error("invalid response");
-    if (data.editToken) {
-      try { localStorage.setItem("gift-edit:" + data.id, data.editToken); } catch (error) {}
+    const result = await response.json();
+    if (!result || !result.id) throw new Error("invalid response");
+    if (result.editToken) {
+      try { localStorage.setItem("gift-edit:" + result.id, result.editToken); } catch (error) {}
     }
-    const url = data.url || new URL("?g=" + encodeURIComponent(data.id), location.href).href;
-    const pw = passwordInput.value.trim();
-    openResult(url, "链接 90 天内有效。" + (pw ? "访问码：" + pw + "（请单独发给对方）" : "转发时只发这一个链接。"));
+    const url = result.url || new URL("./?g=" + encodeURIComponent(result.id), location.href).href;
+    openResult(url, "链接 90 天内有效。" + (accessCode ? "访问码：" + accessCode + "（请单独发给对方）" : "转发时只发这一个链接。"));
   } catch (error) {
     const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
     if (local) {
-      mockPublish();
+      await mockPublish(data);
     } else {
       toast("发布失败，请稍后再试");
       console.error(error);
     }
   } finally {
     clearTimeout(timer);
-    publishBtn.disabled = false;
-    previewBtn.disabled = false;
+    setBusy(false);
   }
 }
 
-$("addPhotos").addEventListener("click", () => photoInput.click());
+addPhotosBtn.addEventListener("click", () => photoInput.click());
 photoInput.addEventListener("change", event => {
   addFiles(event.target.files || []);
   event.target.value = "";
 });
 previewBtn.addEventListener("click", localPreview);
+previewDialog.addEventListener("close", () => previewFrame.removeAttribute("src"));
+window.addEventListener("resize", () => { if (previewDialog.open) fitPreview(); });
 publishBtn.addEventListener("click", publish);
 $("copyBtn").addEventListener("click", copyLink);
 $("closeResult").addEventListener("click", () => resultModal.classList.add("hidden"));
-[toInput, fromInput, dateInput, messageInput].forEach(input => input.addEventListener("change", saveMeta));
+[toInput, fromInput, dateInput, messageInput].forEach(input => input.addEventListener("input", saveEditorDraft));
 
 async function loadLimits() {
   try {
@@ -408,10 +416,9 @@ async function loadLimits() {
     const data = await response.json();
     if (Number(data.maxPhotos) > 0) maxPhotos = Number(data.maxPhotos);
     if (Number(data.maxEdge) > 0) maxEdge = Number(data.maxEdge);
-    render();
+    countEl.textContent = items.length + " / " + maxPhotos;
   } catch (error) {}
 }
 
-loadMeta();
-render();
+restoreEditor();
 loadLimits();
