@@ -482,6 +482,7 @@ const app = {
 };
 
 let finaleShown = false;
+let finaleStartAt;
 let giftHintShown = false;
 
 const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
@@ -1252,7 +1253,7 @@ const BOX_SEAM = BOX_TOP - LID_H;
 const BOX_BOTTOM = BOX_TOP - BOX.h;
 
 let giftBoxGroup, giftBody, giftLid;
-const FINALE_AT = 0.90;
+const FINALE_PAUSE_SECONDS = 0.3;
 const BOW_LOOPS = [-1, 1].map(side => {
   const shape = [
     [0.04, 0.19, 0], [0.45, 0.52, -0.10], [1.03, 0.61, -0.04],
@@ -2672,7 +2673,7 @@ function applyQueryState() {
       app.open = app.openTarget;
       app.opened = app.openTarget > 0;
       $("hint").textContent = "";
-      if (app.open >= FINALE_AT) showFinale();
+      if (app.open === 1) showFinale();
     }
     snapScene();
   }
@@ -3196,8 +3197,9 @@ function loop(now) {
     updateHint();
   }
   // Leave a beat after the box dissolves before showing the final line.
-  if (app.opened && app.open >= FINALE_AT && !finaleShown) {
-    showFinale();
+  if (app.opened && app.open === 1 && !finaleShown) {
+    finaleStartAt ??= app.time + FINALE_PAUSE_SECONDS;
+    if (app.time >= finaleStartAt) showFinale();
   }
 
   // 开场动画驱动树点亮（生长），结束后 app.growth 保持 1
