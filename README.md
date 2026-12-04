@@ -12,7 +12,16 @@
 
 ## 效果
 
-![夜空中系着香槟色缎带的深蓝礼盒](docs/gift-box.png)
+手机竖屏演示，按体验顺序展示圣诞树、旋臂星云、照片特写和礼盒。
+
+<p>
+  <img src="docs/experience-tree.png" alt="流星点亮后的蓝白粒子圣诞树" width="240">
+  <img src="docs/experience-galaxy.png" alt="圣诞树散开成旋臂星云，演示相片悬浮在星云中" width="240">
+</p>
+<p>
+  <img src="docs/experience-photo.png" alt="演示照片特写与汇聚成形的粒子文案" width="240">
+  <img src="docs/gift-box.png" alt="夜空中系着香槟色缎带的深蓝礼盒" width="240">
+</p>
 
 ## 功能
 
