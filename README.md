@@ -27,7 +27,7 @@
 
 - **三幕粒子动画**：流星沿螺旋光带点亮冷杉，树散成双旋臂星云，星尘再聚成礼盒。开箱动画为 3.2 秒。
 - **照片与粒子文案**：上传后自动压缩。进入特写后，右滑看下一张，左滑看上一张，点击返回星云。
-- **触屏与可选手势**：全程可用点击和滑动完成。也可主动启用摄像头，用张掌、握拳或捏合操作。
+- **触屏操作**：轻点屏幕散开圣诞树，点击照片和礼盒，拖动可旋转星云。
 - **个性化链接**：收件人称呼、署名、日期、留言；链接形如 `/?g=<12位ID>`。
 - **二维码**：生成链接时同步生成二维码，方便当面扫。
 - **动态分享卡片**：`/?g=<id>` 由服务端输出动态标题、描述和 OG 图；未加密礼物会使用浏览器生成的专属 1200×630 分享图。
@@ -37,7 +37,7 @@
 
 ## 演示与调试
 
-- **相对手势识别**：以「手腕 → 中指指根」为基准计算比例，手离摄像头远近都能稳定触发；按 `D` 或加 `?debug=1` 查看实时数值。
+- **画质调试**：按 `D` 或加 `?debug=1` 查看当前画质档位。
 - **画质三档**：`?quality=high|medium|low`，自动按设备选择，并限制 DPR 与 Bloom 强度。
 - **演示模式**：`?demo=1` 自动循环「聚树 → 散开 → 看照片」，并隐藏操作 UI，适合录屏。
 - **成品导出**：保存图片时叠加标题、收件人、日期、署名和站点标识。
@@ -57,7 +57,6 @@
 ## 技术栈
 
 - **渲染**：Three.js 0.160、EffectComposer、UnrealBloomPass
-- **手势**：MediaPipe Hands（按需从 CDN 加载，带多源回退）
 - **前端**：原生 ES Modules，无构建步骤
 - **后端**：Cloudflare Pages Functions
 - **存储**：Workers KV（默认）；可选 Cloudflare R2 存照片
@@ -71,7 +70,7 @@
 ├─ index.html              接收页
 ├─ create.html             编辑器
 ├─ js/
-│  ├─ main.js              场景、粒子、照片、手势、粒子文案
+│  ├─ main.js              场景、粒子、照片、触屏操作、粒子文案
 │  ├─ editor.js            上传、压缩、预览、发布、二维码
 │  └─ drafts.js            编辑草稿与本机预览存储
 ├─ functions/
@@ -101,7 +100,7 @@ python -m http.server 8082
 npx wrangler pages dev . --port 8788 --kv GIFTS --persist-to .wrangler/state
 ```
 
-打开 `http://127.0.0.1:8788/create`。摄像头手势需要 `localhost` 或 HTTPS；字体与手势库来自 CDN，离线时会回退到系统字体/点击模式。
+打开 `http://127.0.0.1:8788/create`。编辑器的外部字体加载失败时会回退到系统字体。
 
 ## 部署
 
@@ -145,12 +144,11 @@ bucket_name = "winter-gift-photos"
 - 微信内自定义分享卡片需要认证公众号与 JS-SDK；目前只能做到动态标题、描述与部分客户端的 OG 图。
 - 默认 KV 存储空间与单份照片数有限，长期使用建议开通 R2。
 - 暂无自定义域名与访问统计。
-- 字体、MediaPipe、二维码库来自第三方，遵循各自许可证。
+- 字体和二维码库来自第三方，遵循各自许可证。
 
 ## 字体与第三方
 
 - [Three.js](https://threejs.org/)（MIT）
-- [MediaPipe](https://developers.google.com/mediapipe)（Apache-2.0）
 - [qrcodejs](https://github.com/davidshimjs/qrcodejs)（MIT）
 - 编辑器分享图使用的 Zhi Mang Xing 通过 [Fontsource](https://fontsource.org/) 加载，遵循 SIL Open Font License。
 

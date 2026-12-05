@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#05070d">
 <title>Merry Christmas</title>
-<meta name="description" content="张开手掌，让圣诞树散开。">
+<meta name="description" content="轻点屏幕，让圣诞树散开。">
 <meta property="og:title" content="Merry Christmas">
-<meta property="og:description" content="张开手掌，让圣诞树散开。">
+<meta property="og:description" content="轻点屏幕，让圣诞树散开。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -154,19 +154,6 @@
     display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
     font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif;
   }
-  .chip {
-    cursor: pointer; padding: 9px 14px; border-radius: 999px;
-    border: 1px solid rgba(247,241,227,0.2); background: rgba(8,9,14,0.45);
-    color: rgba(247,241,227,0.85); font-family: inherit; font-size: 11px;
-    letter-spacing: 0.1em; backdrop-filter: blur(10px);
-    transition: border-color 0.25s, background 0.25s;
-  }
-  .chip:hover { border-color: var(--gold-soft); background: rgba(244,208,137,0.08); }
-  .chip.on { border-color: var(--gold); color: var(--gold); }
-  .cam-state {
-    font-size: 10px; letter-spacing: 0.08em; color: rgba(247,241,227,0.4);
-    max-width: 210px; line-height: 1.5;
-  }
   .actions {
     position: fixed; right: 14px; bottom: calc(18px + var(--safe-b)); z-index: 4;
     display: flex; flex-direction: column; gap: 8px;
@@ -301,7 +288,6 @@
     .dock { left: 12px; bottom: calc(14px + var(--safe-b)); }
     .actions { right: 12px; bottom: calc(14px + var(--safe-b)); }
     .icon-btn { width: 36px; height: 36px; font-size: 13px; }
-    .cam-state { max-width: 160px; }
   }
 </style>
 </head>
@@ -317,14 +303,12 @@
   <p id="subtitle" class="subtitle"></p>
   <p id="messageLine" class="message-line"></p>
   <p id="signature" class="signature"></p>
-  <p id="hint" class="hint">张开手掌散开 · 握拳收回</p>
+  <p id="hint" class="hint">点击屏幕，让圣诞树散开</p>
   <p id="photoProgress" role="status" hidden></p>
   <p id="verse" class="verse">Merry Christmas</p>
 </header>
 
 <div class="dock">
-  <button id="camBtn" class="chip">启用摄像头手势</button>
-  <span id="camState" class="cam-state"></span>
   <a id="createBtn" class="create-link" href="create.html">我也要做一棵 →</a>
 </div>
 

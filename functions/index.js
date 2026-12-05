@@ -29,7 +29,7 @@ export async function onRequestGet(context) {
     ? "链接可能已过期。"
     : auth
       ? "输入访问码，拆开这份礼物。"
-      : config.message || "张开手掌，让圣诞树散开。";
+      : config.message || "轻点屏幕，让圣诞树散开。";
   const image = config && !auth && config.hasOg
     ? new URL("/api/photos/" + encodeURIComponent(id) + "/og", url).href
     : new URL("/assets/og.png", url).href;

@@ -488,7 +488,6 @@ let giftHintShown = false;
 
 const pointer = { x: 0, y: 0, tx: 0, ty: 0 };
 const cameraOrbit = { theta: 0.7, phi: 1.18, targetTheta: 0.7, targetPhi: 1.18 };
-const hand = { x: 0.5, y: 0.5, active: false };
 
 const $ = id => document.getElementById(id);
 const toastEl = $("toast");
@@ -501,13 +500,11 @@ function toast(text) {
 }
 
 let debugEnabled = DEBUG_START;
-let gestureDebug = "—";
 
-function setDebug(text) {
-  gestureDebug = text;
+function updateDebug() {
   const el = document.getElementById("debug");
   if (!el) return;
-  el.textContent = "quality " + QUALITY + "\n" + text;
+  el.textContent = "quality " + QUALITY;
   el.classList.toggle("hidden", !debugEnabled);
 }
 
@@ -2716,7 +2713,6 @@ function setMode(mode) {
 }
 
 function updateHint() {
-  const gestures = !!camStream;
   const total = app.mode === "focus" ? photoSystem.cards.length : 0;
   const progress = $("photoProgress");
   progress.hidden = total <= 1;
@@ -2724,16 +2720,15 @@ function updateHint() {
   if (progress.textContent !== count) progress.textContent = count;
   let text = "";
   if (app.mode === "focus") {
-    const back = gestures ? "捏合或点击返回" : "点击返回";
-    text = total > 1 ? "右滑下一张 · 左滑上一张 · " + back : back;
+    text = total > 1 ? "右滑下一张 · 左滑上一张 · 点击返回" : "点击返回";
   }
   else if (app.mode === "gift") {
     if (app.opened) text = "";
     else if (app.box < 0.72) text = "";
-    else text = gestures ? "捏合打开礼物" : "点击盒子，打开礼物";
+    else text = "点击盒子，打开礼物";
   }
-  else if (app.mode === "galaxy") text = gestures ? "张开手掌环绕 · 捏合看照片 · 握拳收回" : "拖拽旋转 · 点击照片放大";
-  else text = gestures ? "张开手掌散开 · 握拳收回" : "点击空白处散开 · 点击照片查看";
+  else if (app.mode === "galaxy") text = "拖拽旋转 · 点击照片放大";
+  else text = "点击屏幕，让圣诞树散开";
   $("hint").textContent = text;
 }
 
@@ -3095,11 +3090,6 @@ function updateOrbit(dt) {
     cameraOrbit.theta += dt * 0.016;
     return;
   }
-  if (app.mode === "galaxy" && hand.active) {
-    cameraOrbit.theta += ((0.7 + (hand.x - 0.5) * 2.6) - cameraOrbit.theta) * Math.min(1, dt * 3.5);
-    cameraOrbit.phi += ((1.15 - (hand.y - 0.5) * 0.7) - cameraOrbit.phi) * Math.min(1, dt * 3.5);
-    return;
-  }
   cameraOrbit.theta += dt * (app.mode === "tree" ? 0.045 : 0.05);
 }
 
@@ -3214,11 +3204,10 @@ function bindUI() {
     if (music.playing) { music.stop(); $("soundBtn").classList.add("off"); }
     else { music.start(); $("soundBtn").classList.remove("off"); }
   });
-  $("camBtn").addEventListener("click", startGestures);
   window.addEventListener("keydown", event => {
     if (event.key === "d" || event.key === "D") {
       debugEnabled = !debugEnabled;
-      setDebug(gestureDebug);
+      updateDebug();
     }
   });
 }
@@ -3393,7 +3382,7 @@ async function sharePage() {
     : location.href;
   const payload = {
     title: GIFT.to ? GIFT.to + "，有一棵圣诞树等你拆开" : "有一棵圣诞树等你拆开",
-    text: "张开手掌，让圣诞树散开。",
+    text: "轻点屏幕，让圣诞树散开。",
     url: canonical
   };
   if (navigator.share) {
@@ -3490,191 +3479,10 @@ class MusicBox {
 
 const music = new MusicBox();
 
-let camStream = null;
-let handsInstance = null;
-let gestureFrame = 0;
-let handsBusy = false;
-
-async function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[data-src="${src}"]`);
-    if (existing) { resolve(); return; }
-    const script = document.createElement("script");
-    script.src = src;
-    script.crossOrigin = "anonymous";
-    script.dataset.src = src;
-    script.onload = resolve;
-    script.onerror = () => reject(new Error("load failed"));
-    document.head.appendChild(script);
-  });
-}
-
-async function startGestures() {
-  const button = $("camBtn");
-  const state = $("camState");
-  if (camStream) {
-    stopGestures();
-    button.classList.remove("on");
-    button.textContent = "启用摄像头手势";
-    state.textContent = "";
-    return;
-  }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    state.textContent = "此浏览器不支持摄像头";
-    return;
-  }
-  if (!window.isSecureContext) {
-    state.textContent = "摄像头需要 HTTPS，本机预览请用 localhost";
-    return;
-  }
-  state.textContent = "正在请求摄像头…";
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: LOW_POWER ? 320 : 640 }, height: { ideal: LOW_POWER ? 240 : 480 } },
-      audio: false
-    });
-    music.ensure();
-  } catch (error) {
-    state.textContent = "摄像头被拒绝，可点击/拖拽体验";
-    return;
-  }
-  button.classList.add("on");
-  button.textContent = "关闭手势";
-  state.textContent = "手势已开启";
-  updateHint();
-  const video = document.createElement("video");
-  video.playsInline = true;
-  video.muted = true;
-  video.autoplay = true;
-  video.srcObject = camStream;
-  video.style.display = "none";
-  document.body.appendChild(video);
-  video.play().catch(() => {});
-  let retries = 0;
-  while ((video.videoWidth === 0 || video.videoHeight === 0) && retries < 40) {
-    await new Promise(resolve => setTimeout(resolve, 100));
-    retries++;
-  }
-  if (!video.videoWidth) {
-    state.textContent = "摄像头未就绪";
-    stopGestures();
-    button.classList.remove("on");
-    button.textContent = "启用摄像头手势";
-    return;
-  }
-  const sources = [
-    "https://fastly.jsdelivr.net/npm/@mediapipe/hands/hands.js",
-    "https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js",
-    "https://unpkg.com/@mediapipe/hands/hands.js"
-  ];
-  let loaded = false;
-  let base = "https://cdn.jsdelivr.net/npm/@mediapipe/hands";
-  for (const src of sources) {
-    try {
-      await loadScript(src);
-      loaded = true;
-      base = src.replace(/\/hands\.js$/, "");
-      break;
-    } catch (error) {}
-  }
-  if (!loaded || !window.Hands) {
-    state.textContent = "手势库加载失败，可点击/拖拽体验";
-    stopGestures();
-    button.classList.remove("on");
-    button.textContent = "启用摄像头手势";
-    return;
-  }
-  const hands = new window.Hands({ locateFile: file => `${base}/${file}` });
-  hands.setOptions({
-    maxNumHands: 1,
-    modelComplexity: 1,
-    minDetectionConfidence: 0.6,
-    minTrackingConfidence: 0.5
-  });
-  let gestureState = "closed";
-  hands.onResults(results => {
-    const marks = results.multiHandLandmarks;
-    if (!marks || !marks.length) {
-      hand.active = false;
-      setDebug("—");
-      state.textContent = "手势已开启 · 把手放进画面";
-      return;
-    }
-    const lm = marks[0];
-    const wrist = lm[0];
-    const middle = lm[9];
-    const handSize = Math.hypot(middle.x - wrist.x, middle.y - wrist.y);
-    const tips = [lm[8], lm[12], lm[16], lm[20]];
-    const avgTip = tips.reduce((sum, tip) => sum + Math.hypot(tip.x - wrist.x, tip.y - wrist.y), 0) / tips.length;
-    const extension = avgTip / (handSize || 1);
-    const pinch = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / (handSize || 1);
-    setDebug("size " + handSize.toFixed(3) + " · ext " + extension.toFixed(2) + " · pinch " + pinch.toFixed(2));
-    if (handSize < 0.02) {
-      hand.active = false;
-      state.textContent = "手势已开启 · 手离得太远";
-      return;
-    }
-    hand.active = true;
-    hand.x = 1 - middle.x;
-    hand.y = middle.y;
-    if (extension < 1.5) {
-      if (gestureState !== "closed") {
-        gestureState = "closed";
-        if (app.mode === "focus") clearFocus();
-        else if (app.mode !== "tree") setMode("tree");
-      }
-      state.textContent = "手势已开启 · 握拳";
-    } else if (pinch < 0.35) {
-      if (gestureState !== "pinch") {
-        gestureState = "pinch";
-        if (app.mode === "galaxy") {
-          const total = photoSystem ? photoSystem.cards.length : COUNT.photos;
-          focusPhoto(Math.floor(Math.random() * total));
-        } else if (app.mode === "focus") {
-          clearFocus();
-        }
-      }
-      state.textContent = "手势已开启 · 捏合";
-    } else if (extension > 1.7) {
-      if (gestureState !== "open") {
-        gestureState = "open";
-        if (app.mode === "tree") setMode("galaxy");
-      }
-      state.textContent = "手势已开启 · 张开";
-    } else {
-      state.textContent = "手势已开启 · 保持";
-    }
-  });
-  handsInstance = hands;
-  const processFrame = async () => {
-    if (!camStream || !handsInstance) return;
-    if (!handsBusy && !paused && video.readyState >= 2) {
-      handsBusy = true;
-      try { await hands.send({ image: video }); } catch (error) {}
-      handsBusy = false;
-    }
-    gestureFrame = requestAnimationFrame(processFrame);
-  };
-  processFrame();
-}
-
-function stopGestures() {
-  cancelAnimationFrame(gestureFrame);
-  if (camStream) {
-    camStream.getTracks().forEach(track => track.stop());
-    camStream = null;
-  }
-  document.querySelectorAll("video").forEach(video => video.remove());
-  handsInstance = null;
-  hand.active = false;
-  setDebug("—");
-  updateHint();
-}
-
 await loadGift();
 try { buildAll(); } catch (error) { const loader = document.getElementById('loader'); loader.querySelector('p').textContent = '浏览器不支持 WebGL，换一个浏览器试试'; console.error(error); }
 updateHint();
-setDebug("—");
+updateDebug();
 if (DEMO && !QUERY.get("state") && QUERY.get("progress") === null && !QUERY.get("gift")) startDemo();
 // 调试钩子：只在 ?debug=1 时挂出去，正常访问完全不存在
 if (QUERY.get("debug") === "1") {
